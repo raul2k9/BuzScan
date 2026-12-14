@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BuzScan Admin</title>
+<script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: radial-gradient(120% 120% at 50% 0%, #1e293b 0%, #0f172a 55%, #020617 100%);
+    color:#e2e8f0; min-height:100vh; padding:28px 20px 60px;
+  }
+  .wrap { max-width:1100px; margin:0 auto; }
+  header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:24px; }
+  h1 { font-size:28px; font-weight:900; letter-spacing:.5px; background:linear-gradient(90deg,#f87171,#fbbf24); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .live { display:flex; align-items:center; gap:8px; font-size:13px; color:#94a3b8; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#4ade80; box-shadow:0 0 8px #4ade80; animation:blink 1.4s infinite; }
+  @keyframes blink { 50%{opacity:.3} }
+
+  .grid { display:grid; grid-template-columns: 300px 1fr; gap:22px; align-items:start; }
+  @media (max-width:860px){ .grid{ grid-template-columns:1fr; } }
+
+  .card { background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08); border-radius:20px; padding:20px; backdrop-filter:blur(8px); }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:1.5px; color:#64748b; margin-bottom:14px; }
+
+  #qrImg { width:100%; border-radius:14px; background:#fff; padding:10px; display:block; }
+  #joinUrl { font-size:11px; color:#64748b; word-break:break-all; margin-top:10px; text-align:center; }
+  .copyBtn { margin-top:10px; width:100%; padding:9px; border-radius:10px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.06); color:#e2e8f0; cursor:pointer; font-size:13px; }
+  .copyBtn:hover { background:rgba(255,255,255,.12); }
+
+  .ctrl { margin-bottom:16px; }
+  .ctrl label { display:flex; justify-content:space-between; font-size:13px; color:#cbd5e1; margin-bottom:6px; }
+  .ctrl label span { color:#fbbf24; font-weight:700; }
+  select, input[type=range] { width:100%; }
+  select {
+    padding:10px 12px; border-radius:10px; border:1px solid rgba(255,255,255,.15);
+    background:#0f172a; color:#e2e8f0; font-size:14px; outline:none;
+  }
+  input[type=range] { accent-color:#f87171; }
+  .btnrow { display:flex; gap:10px; margin-top:8px; }
+  .bigbtn {
+    flex:1; padding:14px; border:none; border-radius:14px; font-size:15px; font-weight:800; cursor:pointer;
+    letter-spacing:.5px; transition:transform .08s, box-shadow .2s;
+  }
+  .bigbtn:active { transform:scale(.97); }
+  #torchBtn { background:linear-gradient(135deg,#0ea5e9,#0369a1); color:#fff; box-shadow:0 6px 20px rgba(14,165,233,.4); }
+  #torchBtn.off { background:linear-gradient(135deg,#475569,#1e293b); box-shadow:none; }
+  #resetBtn { background:linear-gradient(135deg,#ef4444,#b91c1c); color:#fff; box-shadow:0 6px 20px rgba(239,68,68,.4); }
+  #testBtn { background:rgba(255,255,255,.08); color:#e2e8f0; border:1px solid rgba(255,255,255,.15); box-shadow:none; }
+
+  .tiles { display:grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap:14px; }
+  .tile {
+    border-radius:18px; padding:18px 16px; position:relative; overflow:hidden;
+    background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08);
+    transition: transform .2s, border-color .2s, box-shadow .2s;
+  }
+  .tile.waiting { opacity:.55; border-style:dashed; }
+  .tile.rank1 {
+    background:linear-gradient(160deg, rgba(34,197,94,.22), rgba(21,128,61,.12));
+    border-color:#22c55e; box-shadow:0 0 30px rgba(34,197,94,.35);
+    animation:tileflash 1s ease-in-out infinite alternate;
+  }
+  @keyframes tileflash { from{filter:brightness(1)} to{filter:brightness(1.3)} }
+  .tile .pos { font-size:30px; font-weight:900; }
+  .tile.rank1 .pos { color:#4ade80; }
+  .tile .ranknum { font-size:13px; color:#64748b; margin-top:2px; }
+  .tile .name { font-size:17px; font-weight:700; margin-top:8px; word-break:break-word; }
+  .tile .meta { font-size:12px; color:#94a3b8; margin-top:6px; font-variant-numeric:tabular-nums; }
+  .tile .badge { position:absolute; top:12px; right:12px; font-size:11px; font-weight:800; padding:4px 10px; border-radius:999px; }
+  .badge.pressed { background:rgba(34,197,94,.2); color:#4ade80; border:1px solid rgba(34,197,94,.4); }
+  .badge.wait { background:rgba(148,163,184,.12); color:#94a3b8; border:1px solid rgba(148,163,184,.3); }
+  .empty { grid-column:1/-1; text-align:center; color:#475569; padding:50px 0; font-size:15px; }
+  .winnerBanner {
+    display:none; margin-bottom:18px; padding:16px 20px; border-radius:16px; text-align:center;
+    background:linear-gradient(90deg, rgba(34,197,94,.25), rgba(250,204,21,.15));
+    border:1px solid #22c55e; font-size:17px; font-weight:800; color:#4ade80;
+    animation:tileflash 1s infinite alternate;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>⚡ BuzScan Control</h1>
+    <div class="live"><span class="dot"></span><span id="liveTxt">connecting…</span></div>
+  </header>
+
+  <div class="winnerBanner" id="winnerBanner"></div>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>Scan to Play</h2>
+        <img id="qrImg" alt="QR code">
+        <div id="joinUrl">loading…</div>
+        <button class="copyBtn" id="copyBtn">Copy join link</button>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <h2>Game Controls</h2>
+        <div class="ctrl">
+          <label>Vibration type</label>
+          <select id="vibType">
+            <option value="none">None</option>
+            <option value="short">Short buzz</option>
+            <option value="long">Long buzz</option>
+            <option value="double">Double buzz</option>
+            <option value="pulse">Pulse ×3</option>
+            <option value="sos">SOS pattern</option>
+          </select>
+        </div>
+        <div class="ctrl">
+          <label>Vibration intensity <span id="vibMsVal"></span></label>
+          <input type="range" id="vibMs" min="50" max="1000" step="25">
+        </div>
+        <div class="ctrl">
+          <label>Vibration repeats <span id="vibRepVal"></span></label>
+          <input type="range" id="vibRep" min="1" max="10" step="1">
+        </div>
+        <div class="ctrl">
+          <label>Sound / ringtone</label>
+          <select id="soundType">
+            <option value="none">Silent</option>
+            <option value="beep">Beep</option>
+            <option value="chime">Chime</option>
+            <option value="alarm">Alarm</option>
+            <option value="ringtone">Ringtone</option>
+          </select>
+        </div>
+        <div class="ctrl">
+          <label>Volume <span id="volVal"></span></label>
+          <input type="range" id="volume" min="0" max="100" step="5">
+        </div>
+        <button class="copyBtn" id="testBtn" style="margin:0 0 10px">▶ Test sound &amp; vibration on this device</button>
+        <div class="btnrow">
+          <button class="bigbtn" id="torchBtn">🔦 Torch: ON</button>
+          <button class="bigbtn" id="resetBtn">↺ RESET</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Leaderboard — live order of presses</h2>
+      <div class="tiles" id="tiles"><div class="empty">No players yet — share the QR code!</div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const socket = io();
+  let state = null, authed = false;
+
+  // ---- auth ----
+  const savedKey = localStorage.getItem('buzscan_key');
+  function tryAuth(key) {
+    socket.emit('admin:auth', key, (res) => {
+      if (res?.ok) { authed = true; localStorage.setItem('buzscan_key', key); init(); }
+      else { const k = prompt('Enter admin key:'); if (k) tryAuth(k.trim()); }
+    });
+  }
+  if (savedKey) tryAuth(savedKey); else tryAuth(prompt('Enter admin key:') || '');
+
+  socket.on('admin:error', m => alert(m));
+  socket.on('admin:authed', s => { state = s; render(); });
+  socket.on('state:update', s => { state = s; render(); });
+  socket.on('connect', () => $('liveTxt').textContent = 'live');
+  socket.on('disconnect', () => $('liveTxt').textContent = 'reconnecting…');
+
+  function init() {
+    const url = location.origin + '/';
+    $('joinUrl').textContent = url;
+    fetch('/api/qr?url=' + encodeURIComponent(url)).then(r => r.json()).then(d => {
+      $('qrImg').src = d.dataUrl;
+    });
+    $('copyBtn').onclick = () => navigator.clipboard?.writeText(url);
+    loadSettingsUI(state.settings);
+  }
+
+  // ---- settings UI ----
+  const vibType = $('vibType'), vibMs = $('vibMs'), vibRep = $('vibRep'), soundType = $('soundType'), volume = $('volume');
+  function loadSettingsUI(s) {
+    vibType.value = s.vibrationType; vibMs.value = s.vibrationMs; vibRep.value = s.vibrationRepeats;
+    soundType.value = s.soundType; volume.value = Math.round(s.volume * 100);
+    syncLabels();
+  }
+  function syncLabels() {
+    $('vibMsVal').textContent = vibMs.value + 'ms';
+    $('vibRepVal').textContent = '×' + vibRep.value;
+    $('volVal').textContent = volume.value + '%';
+  }
+  [vibType, vibMs, vibRep, soundType, volume].forEach(el => el.addEventListener('input', () => {
+    syncLabels();
+    socket.emit('admin:settings', {
+      vibrationType: vibType.value,
+      vibrationMs: +vibMs.value,
+      vibrationRepeats: +vibRep.value,
+      soundType: soundType.value,
+      volume: volume.value / 100,
+    });
+  }));
+
+  // test locally
+  $('testBtn').onclick = () => {
+    try { navigator.vibrate && navigator.vibrate([+vibMs.value, 90, +vibMs.value]); } catch(e){}
+    try {
+      const c = new (window.AudioContext || window.webkitAudioContext)();
+      const t = c.currentTime, g = c.createGain();
+      g.gain.value = volume.value / 100 * 0.5;
+      g.connect(c.destination);
+      const play = (f, st, d) => { const o = c.createOscillator(); o.type='square'; o.frequency.value=f; o.connect(g); o.start(t+st); o.stop(t+st+d); };
+      if (soundType.value !== 'none') { play(740,.0,.12); play(988,.14,.12); }
+      setTimeout(() => c.close(), 1200);
+    } catch(e) {}
+  };
+
+  // torch + reset
+  function renderTorch() {
+    const b = $('torchBtn');
+    b.textContent = state.torchEnabled ? '🔦 Torch: ON' : '🔦 Torch: OFF';
+    b.classList.toggle('off', !state.torchEnabled);
+  }
+  $('torchBtn').onclick = () => socket.emit('admin:torch', !state.torchEnabled);
+  $('resetBtn').onclick = () => { if (confirm('Reset the game for everyone?')) socket.emit('admin:reset'); };
+
+  // ---- leaderboard ----
+  function render() {
+    if (!state) return;
+    renderTorch();
+    const w = state.players.find(p => p.rank === 1);
+    const wb = $('winnerBanner');
+    if (w) { wb.style.display = 'block'; wb.textContent = `🏆 ${w.name} (Player #${w.id}) is WINNING — buzzed ${fmtTime(w.pressedAt)}`; }
+    else wb.style.display = 'none';
+
+    const tiles = $('tiles');
+    if (!state.players.length) { tiles.innerHTML = '<div class="empty">No players yet — share the QR code!</div>'; return; }
+    tiles.innerHTML = state.players.map((p, i) => {
+      const pos = p.rank ? ORD(p.rank) : 'Waiting';
+      const cls = p.rank === 1 ? 'rank1' : (p.pressedAt ? '' : 'waiting');
+      return `<div class="tile ${cls}">
+        <span class="badge ${p.pressedAt ? 'pressed' : 'wait'}">${p.pressedAt ? 'BUZZED' : 'WAITING'}</span>
+        <div class="pos">${p.rank ? ORD(p.rank) : '#' + p.id}</div>
+        <div class="ranknum">${p.rank ? 'Finished ' + ORD(p.rank) : 'Position ' + (i + 1) + ' in line'}</div>
+        <div class="name">${esc(p.name)}</div>
+        <div class="meta">ID #${p.id}${p.pressedAt ? ' · ' + fmtTime(p.pressedAt) : ' · joined ' + fmtTime(p.joinedAt)}</div>
+      </div>`;
+    }).join('');
+  }
+  const ORD = n => n===1?'1st':n===2?'2nd':n===3?'3rd':n+'th';
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtTime = ts => new Date(ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+})();
+</script>
+</body>
+</html>

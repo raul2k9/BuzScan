@@ -1,0 +1,17 @@
+{
+  "name": "buzscan",
+  "version": "1.0.0",
+  "description": "QR-code buzzer race — first phone to press wins",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  }
+}

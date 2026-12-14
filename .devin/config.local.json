@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Exec(npm install)",
+      "Exec(sleep)",
+      "Exec(node)"
+    ]
+  }
+}
