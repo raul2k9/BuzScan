@@ -152,33 +152,36 @@
 (() => {
   const $ = id => document.getElementById(id);
   const socket = io();
-  let state = null, authed = false;
+  let state = null, inited = false;
+
+  socket.on('admin:error', m => alert(m));
+  socket.on('admin:authed', s => { state = s; init(); render(); });
+  socket.on('state:update', s => { state = s; init(); render(); });
+  socket.on('connect', () => $('liveTxt').textContent = 'live');
+  socket.on('disconnect', () => $('liveTxt').textContent = 'reconnecting…');
 
   // ---- auth ----
   const savedKey = localStorage.getItem('buzscan_key');
   function tryAuth(key) {
     socket.emit('admin:auth', key, (res) => {
-      if (res?.ok) { authed = true; localStorage.setItem('buzscan_key', key); init(); }
+      if (res?.ok) { localStorage.setItem('buzscan_key', key); init(); }
       else { const k = prompt('Enter admin key:'); if (k) tryAuth(k.trim()); }
     });
   }
-  if (savedKey) tryAuth(savedKey); else tryAuth(prompt('Enter admin key:') || '');
-
-  socket.on('admin:error', m => alert(m));
-  socket.on('admin:authed', s => { state = s; render(); });
-  socket.on('state:update', s => { state = s; render(); });
-  socket.on('connect', () => $('liveTxt').textContent = 'live');
-  socket.on('disconnect', () => $('liveTxt').textContent = 'reconnecting…');
 
   function init() {
+    if (inited || !state) return;
+    inited = true;
     const url = location.origin + '/';
     $('joinUrl').textContent = url;
     fetch('/api/qr?url=' + encodeURIComponent(url)).then(r => r.json()).then(d => {
       $('qrImg').src = d.dataUrl;
-    });
+    }).catch(() => { $('joinUrl').textContent = url; });
     $('copyBtn').onclick = () => navigator.clipboard?.writeText(url);
     loadSettingsUI(state.settings);
   }
+
+  if (savedKey) tryAuth(savedKey); else tryAuth(prompt('Enter admin key:') || '');
 
   // ---- settings UI ----
   const vibType = $('vibType'), vibMs = $('vibMs'), vibRep = $('vibRep'), soundType = $('soundType'), volume = $('volume');
