@@ -16,47 +16,72 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 // ---------- state ----------
-const players = new Map(); // id -> player
+const players = new Map(); // id -> {id, device, socketId, joinedAt}
 let nextId = 1;
 let torchEnabled = true;
-let winnerId = null;
+let armed = false;          // buzzer can accept presses only when armed AND a session is live
+let current = null;         // {id, startedAt, presses:[{playerId, device, pressedAt, rank}]}
+let pastSessions = [];      // completed sessions
+let nextSessionId = 1;
 
 const DEFAULT_SETTINGS = {
-  vibrationType: 'pulse',   // none | short | long | double | pulse | sos
-  vibrationMs: 300,         // base duration / intensity
+  vibrationType: 'pulse',
+  vibrationMs: 300,
   vibrationRepeats: 3,
-  soundType: 'alarm',       // none | beep | chime | alarm | ringtone
-  volume: 0.7,              // 0..1
+  soundType: 'alarm',
+  volume: 0.7,
 };
 let settings = { ...DEFAULT_SETTINGS };
 
-function publicSettings() {
-  return { ...settings };
+function parseDevice(ua = '') {
+  const s = ua.toLowerCase();
+  if (/iphone/.test(s)) return 'iPhone';
+  if (/ipad|ipod/.test(s)) return 'iPad';
+  if (/android/.test(s)) {
+    const m = s.match(/android[^;)]*(?:;\s*([^;)]+))?/);
+    let model = (m && m[1] ? m[1] : '').replace(/\b(build|wv|en-us|in)\b.*$/i, '').trim();
+    return model ? 'Android · ' + model.slice(0, 30) : 'Android';
+  }
+  if (/windows phone/.test(s)) return 'Windows Phone';
+  if (/mac os|macintosh/.test(s)) return 'Mac';
+  if (/windows/.test(s)) return 'Windows PC';
+  if (/linux/.test(s)) return 'Linux';
+  return 'Unknown device';
 }
 
 function adminState() {
-  const list = [...players.values()].map(p => ({
-    id: p.id,
-    name: p.name,
-    joinedAt: p.joinedAt,
-    pressedAt: p.pressedAt || null,
-    rank: p.rank || null,
-  }));
-  list.sort((a, b) => {
-    if (a.pressedAt && b.pressedAt) return a.pressedAt - b.pressedAt;
-    if (a.pressedAt) return -1;
-    if (b.pressedAt) return 1;
-    return a.joinedAt - b.joinedAt;
-  });
-  return { players: list, torchEnabled, winnerId, settings: publicSettings() };
+  const presses = current
+    ? current.presses.map(p => ({
+        playerId: p.playerId,
+        device: p.device,
+        pressedAt: p.pressedAt,
+        rank: p.rank,
+      }))
+    : [];
+  const waiting = [...players.values()]
+    .filter(pl => !presses.find(x => x.playerId === pl.id))
+    .map(pl => ({ playerId: pl.id, device: pl.device, joinedAt: pl.joinedAt }));
+
+  return {
+    armed,
+    sessionActive: !!current,
+    sessionId: current?.id || null,
+    torchEnabled,
+    winnerId: presses.find(p => p.rank === 1)?.playerId ?? null,
+    players: presses,           // ranked list for live leaderboard
+    waiting,                    // joined but not yet pressed
+    settings: { ...settings },
+    sessions: pastSessions.map(s => ({
+      id: s.id,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt,
+      presses: s.presses,
+    })),
+  };
 }
 
 function broadcastAdminState() {
   io.to('admin').emit('state:update', adminState());
-}
-
-function broadcastSettings() {
-  io.emit('settings:update', publicSettings());
 }
 
 // ---------- QR ----------
@@ -64,8 +89,7 @@ app.get('/api/qr', async (req, res) => {
   try {
     const url = req.query.url || `${req.protocol}://${req.get('host')}/`;
     const dataUrl = await QRCode.toDataURL(url, {
-      margin: 1,
-      width: 420,
+      margin: 1, width: 420,
       color: { dark: '#0f172a', light: '#ffffff' },
     });
     res.json({ dataUrl, url });
@@ -85,24 +109,28 @@ io.on('connection', (socket) => {
       socket.emit('admin:authed', adminState());
       if (typeof cb === 'function') cb({ ok: true });
     } else {
-      socket.emit('admin:error', 'Wrong admin key');
+      socket.emit('admin:error', 'Wrong credentials');
       if (typeof cb === 'function') cb({ ok: false });
     }
   });
 
-  socket.on('player:join', ({ name } = {}, cb) => {
+  socket.on('player:join', ({ device } = {}, cb) => {
+    const ua = socket.handshake.headers['user-agent'] || '';
     const id = nextId++;
-    const player = {
+    players.set(id, {
       id,
-      name: (name || `Player ${id}`).slice(0, 24),
+      device: device || parseDevice(ua),
       socketId: socket.id,
       joinedAt: Date.now(),
-      pressedAt: null,
-      rank: null,
-    };
-    players.set(id, player);
+    });
     socket.data.playerId = id;
-    socket.emit('player:joined', { playerId: id, settings: publicSettings(), torchEnabled, winnerId });
+    socket.emit('player:joined', {
+      playerId: id,
+      settings: { ...settings },
+      armed,
+      sessionActive: !!current,
+      myRank: current?.presses.find(p => p.playerId === id)?.rank ?? null,
+    });
     if (typeof cb === 'function') cb({ ok: true, playerId: id });
     broadcastAdminState();
   });
@@ -110,11 +138,16 @@ io.on('connection', (socket) => {
   socket.on('player:press', () => {
     const id = socket.data.playerId;
     const p = players.get(id);
-    if (!p || p.pressedAt) return;
-    p.pressedAt = Date.now();
-    p.rank = [...players.values()].filter(x => x.pressedAt).length;
-    if (p.rank === 1) winnerId = id;
-    io.emit('player:ranked', { playerId: id, rank: p.rank, pressedAt: p.pressedAt });
+    if (!p || !current || !armed) return;
+    if (current.presses.find(x => x.playerId === id)) return;
+    const press = {
+      playerId: id,
+      device: p.device,
+      pressedAt: Date.now(),
+      rank: current.presses.length + 1,
+    };
+    current.presses.push(press);
+    io.emit('player:ranked', { playerId: id, rank: press.rank, sessionId: current.id });
     broadcastAdminState();
   });
 
@@ -127,7 +160,32 @@ io.on('connection', (socket) => {
       soundType: String(s.soundType ?? settings.soundType),
       volume: Math.min(1, Math.max(0, Number(s.volume) ?? settings.volume)),
     };
-    broadcastSettings();
+    io.emit('settings:update', { ...settings });
+    broadcastAdminState();
+  });
+
+  socket.on('admin:arm', (val) => {
+    if (!socket.data.admin) return;
+    armed = !!val;
+    io.emit('arm:update', { armed });
+    broadcastAdminState();
+  });
+
+  socket.on('admin:sessionStart', () => {
+    if (!socket.data.admin) return;
+    if (current) { current.endedAt = Date.now(); pastSessions.push(current); }
+    current = { id: nextSessionId++, startedAt: Date.now(), presses: [] };
+    io.emit('session:start', { sessionId: current.id });
+    broadcastAdminState();
+  });
+
+  socket.on('admin:sessionEnd', () => {
+    if (!socket.data.admin || !current) return;
+    current.endedAt = Date.now();
+    pastSessions.push(current);
+    const done = current;
+    current = null;
+    io.emit('session:end', { sessionId: done.id });
     broadcastAdminState();
   });
 
@@ -141,8 +199,11 @@ io.on('connection', (socket) => {
   socket.on('admin:reset', () => {
     if (!socket.data.admin) return;
     players.clear();
-    winnerId = null;
-    torchEnabled = true;
+    pastSessions = [];
+    nextSessionId = 1;
+    if (current) { current.endedAt = Date.now(); }
+    current = null;
+    armed = false;
     io.emit('game:reset');
     broadcastAdminState();
   });
@@ -150,15 +211,14 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => {
     const id = socket.data.playerId;
     if (id != null) {
-      const p = players.get(id);
-      if (p && !p.pressedAt) players.delete(id); // unpressed players vanish on refresh
-      if (p && p.pressedAt && winnerId === id) winnerId = null;
+      const pressed = current?.presses.some(x => x.playerId === id);
+      if (!pressed) players.delete(id);
       broadcastAdminState();
     }
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`BuzScan running on port ${PORT}`);
-  console.log(`Admin login: ${ADMIN_USER}  (open /admin)`);
+  console.log(`StrikeOne eBuzzer on port ${PORT}`);
+  console.log(`Admin login: ${ADMIN_USER} (open /admin)`);
 });

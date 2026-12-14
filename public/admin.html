@@ -45,6 +45,10 @@
     letter-spacing:.5px; transition:transform .08s, box-shadow .2s;
   }
   .bigbtn:active { transform:scale(.97); }
+  #armBtn { background:linear-gradient(135deg,#22c55e,#15803d); color:#fff; box-shadow:0 6px 20px rgba(34,197,94,.4); }
+  #armBtn.off { background:linear-gradient(135deg,#64748b,#334155); box-shadow:none; }
+  #sessBtn { background:linear-gradient(135deg,#0ea5e9,#0369a1); color:#fff; box-shadow:0 6px 20px rgba(14,165,233,.4); }
+  #sessBtn.stop { background:linear-gradient(135deg,#f59e0b,#b45309); box-shadow:0 6px 20px rgba(245,158,11,.4); }
   #torchBtn { background:linear-gradient(135deg,#0ea5e9,#0369a1); color:#fff; box-shadow:0 6px 20px rgba(14,165,233,.4); }
   #torchBtn.off { background:linear-gradient(135deg,#475569,#1e293b); box-shadow:none; }
   #resetBtn { background:linear-gradient(135deg,#ef4444,#b91c1c); color:#fff; box-shadow:0 6px 20px rgba(239,68,68,.4); }
@@ -54,7 +58,6 @@
   .tile {
     border-radius:18px; padding:18px 16px; position:relative; overflow:hidden;
     background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08);
-    transition: transform .2s, border-color .2s, box-shadow .2s;
   }
   .tile.waiting { opacity:.55; border-style:dashed; }
   .tile.rank1 {
@@ -72,6 +75,23 @@
   .badge.pressed { background:rgba(34,197,94,.2); color:#4ade80; border:1px solid rgba(34,197,94,.4); }
   .badge.wait { background:rgba(148,163,184,.12); color:#94a3b8; border:1px solid rgba(148,163,184,.3); }
   .empty { grid-column:1/-1; text-align:center; color:#475569; padding:50px 0; font-size:15px; }
+  .winnerBanner {
+    display:none; margin-bottom:18px; padding:16px 20px; border-radius:16px; text-align:center;
+    background:linear-gradient(90deg, rgba(34,197,94,.25), rgba(250,204,21,.15));
+    border:1px solid #22c55e; font-size:17px; font-weight:800; color:#4ade80;
+    animation:tileflash 1s infinite alternate;
+  }
+  .sessRow {
+    border:1px solid rgba(255,255,255,.08); border-radius:14px; padding:14px 16px; margin-bottom:10px;
+    background:rgba(255,255,255,.03);
+  }
+  .sessRow .head { display:flex; justify-content:space-between; align-items:center; font-size:14px; font-weight:700; color:#e2e8f0; }
+  .sessRow .head small { color:#64748b; font-weight:500; }
+  .sessRow table { width:100%; margin-top:10px; border-collapse:collapse; font-size:13px; }
+  .sessRow td, .sessRow th { padding:6px 8px; text-align:left; color:#cbd5e1; }
+  .sessRow th { color:#64748b; font-size:11px; text-transform:uppercase; letter-spacing:1px; }
+  .sessRow tr.w1 td { color:#4ade80; font-weight:800; }
+
   footer {
     position:fixed; left:0; right:0; bottom:0; z-index:50;
     background:#800000; color:#FFD700; font-weight:700;
@@ -99,12 +119,6 @@
   }
   #loginBtn:active { transform:scale(.97); }
   #loginErr { color:#f87171; font-size:13px; margin-top:10px; min-height:18px; }
-  .winnerBanner {
-    display:none; margin-bottom:18px; padding:16px 20px; border-radius:16px; text-align:center;
-    background:linear-gradient(90deg, rgba(34,197,94,.25), rgba(250,204,21,.15));
-    border:1px solid #22c55e; font-size:17px; font-weight:800; color:#4ade80;
-    animation:tileflash 1s infinite alternate;
-  }
 </style>
 </head>
 <body>
@@ -126,7 +140,22 @@
       </div>
 
       <div class="card" style="margin-top:18px">
-        <h2>Game Controls</h2>
+        <h2>Session &amp; Buzzer</h2>
+        <div class="btnrow">
+          <button class="bigbtn" id="sessBtn">▶ START SESSION</button>
+          <button class="bigbtn" id="armBtn">🔓 BUZZER: ARMED</button>
+        </div>
+        <div class="btnrow" style="margin-top:10px">
+          <button class="bigbtn" id="torchBtn">🔦 Torch: ON</button>
+          <button class="bigbtn" id="resetBtn">↺ RESET ALL</button>
+        </div>
+        <div style="margin-top:12px;font-size:12px;color:#64748b;text-align:center">
+          Session <b id="sessId" style="color:#fbbf24">—</b> · <span id="sessStatus">no active session</span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <h2>Feedback Controls</h2>
         <div class="ctrl">
           <label>Vibration type</label>
           <select id="vibType">
@@ -160,17 +189,19 @@
           <label>Volume <span id="volVal"></span></label>
           <input type="range" id="volume" min="0" max="100" step="5">
         </div>
-        <button class="copyBtn" id="testBtn" style="margin:0 0 10px">▶ Test sound &amp; vibration on this device</button>
-        <div class="btnrow">
-          <button class="bigbtn" id="torchBtn">🔦 Torch: ON</button>
-          <button class="bigbtn" id="resetBtn">↺ RESET</button>
-        </div>
+        <button class="copyBtn" id="testBtn" style="margin:0">▶ Test sound &amp; vibration on this device</button>
       </div>
     </div>
 
-    <div class="card">
-      <h2>Leaderboard — live order of presses</h2>
-      <div class="tiles" id="tiles"><div class="empty">No players yet — share the QR code!</div></div>
+    <div>
+      <div class="card">
+        <h2>Leaderboard — live order of presses</h2>
+        <div class="tiles" id="tiles"><div class="empty">No players yet — share the QR code!</div></div>
+      </div>
+      <div class="card" style="margin-top:18px">
+        <h2>Session History</h2>
+        <div id="history"><div class="empty" style="padding:20px 0">No completed sessions yet.</div></div>
+      </div>
     </div>
   </div>
 </div>
@@ -193,7 +224,7 @@
   const socket = io();
   let state = null, inited = false;
 
-  socket.on('admin:error', m => alert(m));
+  socket.on('admin:error', m => { $('loginErr').textContent = m; });
   socket.on('admin:authed', s => { state = s; init(); render(); });
   socket.on('state:update', s => { state = s; init(); render(); });
   socket.on('connect', () => $('liveTxt').textContent = 'live');
@@ -253,7 +284,6 @@
     });
   }));
 
-  // test locally
   $('testBtn').onclick = () => {
     try { navigator.vibrate && navigator.vibrate([+vibMs.value, 90, +vibMs.value]); } catch(e){}
     try {
@@ -267,41 +297,81 @@
     } catch(e) {}
   };
 
-  // torch + reset
-  function renderTorch() {
-    const b = $('torchBtn');
-    b.textContent = state.torchEnabled ? '🔦 Torch: ON' : '🔦 Torch: OFF';
-    b.classList.toggle('off', !state.torchEnabled);
+  // ---- session + arm + torch + reset ----
+  $('sessBtn').onclick = () => {
+    if (state?.sessionActive) { socket.emit('admin:sessionEnd'); }
+    else { socket.emit('admin:sessionStart'); }
+  };
+  $('armBtn').onclick = () => socket.emit('admin:arm', !state?.armed);
+  $('torchBtn').onclick = () => socket.emit('admin:torch', !state?.torchEnabled);
+  $('resetBtn').onclick = () => { if (confirm('Reset everything (players + sessions)?')) socket.emit('admin:reset'); };
+
+  function renderControls() {
+    const sb = $('sessBtn'), ab = $('armBtn'), tb = $('torchBtn');
+    sb.textContent = state.sessionActive ? '⏹ STOP SESSION' : '▶ START SESSION';
+    sb.classList.toggle('stop', !!state.sessionActive);
+    ab.textContent = state.armed ? '🔓 BUZZER: ARMED' : '🔒 BUZZER: LOCKED';
+    ab.classList.toggle('off', !state.armed);
+    tb.textContent = state.torchEnabled ? '🔦 Torch: ON' : '🔦 Torch: OFF';
+    tb.classList.toggle('off', !state.torchEnabled);
+    $('sessId').textContent = state.sessionId ? '#' + state.sessionId : '—';
+    $('sessStatus').textContent = state.sessionActive
+      ? (state.armed ? 'LIVE — presses accepted' : 'running — buzzer locked')
+      : 'no active session';
   }
-  $('torchBtn').onclick = () => socket.emit('admin:torch', !state.torchEnabled);
-  $('resetBtn').onclick = () => { if (confirm('Reset the game for everyone?')) socket.emit('admin:reset'); };
 
   // ---- leaderboard ----
   function render() {
     if (!state) return;
-    renderTorch();
+    renderControls();
     const w = state.players.find(p => p.rank === 1);
     const wb = $('winnerBanner');
-    if (w) { wb.style.display = 'block'; wb.textContent = `🏆 ${w.name} (Player #${w.id}) is WINNING — buzzed ${fmtTime(w.pressedAt)}`; }
+    if (w) { wb.style.display = 'block'; wb.textContent = `🏆 Player #${w.playerId} (${esc(w.device)}) is WINNING — buzzed ${fmtTime(w.pressedAt)}`; }
     else wb.style.display = 'none';
 
     const tiles = $('tiles');
-    if (!state.players.length) { tiles.innerHTML = '<div class="empty">No players yet — share the QR code!</div>'; return; }
-    tiles.innerHTML = state.players.map((p, i) => {
-      const pos = p.rank ? ORD(p.rank) : 'Waiting';
-      const cls = p.rank === 1 ? 'rank1' : (p.pressedAt ? '' : 'waiting');
-      return `<div class="tile ${cls}">
-        <span class="badge ${p.pressedAt ? 'pressed' : 'wait'}">${p.pressedAt ? 'BUZZED' : 'WAITING'}</span>
-        <div class="pos">${p.rank ? ORD(p.rank) : '#' + p.id}</div>
-        <div class="ranknum">${p.rank ? 'Finished ' + ORD(p.rank) : 'Position ' + (i + 1) + ' in line'}</div>
-        <div class="name">${esc(p.name)}</div>
-        <div class="meta">ID #${p.id}${p.pressedAt ? ' · ' + fmtTime(p.pressedAt) : ' · joined ' + fmtTime(p.joinedAt)}</div>
-      </div>`;
-    }).join('');
+    const rows = [];
+    state.players.forEach(p => rows.push(`
+      <div class="tile ${p.rank===1?'rank1':''}">
+        <span class="badge pressed">BUZZED</span>
+        <div class="pos">${ORD(p.rank)}</div>
+        <div class="ranknum">Player #${p.playerId}</div>
+        <div class="name">${esc(p.device)}</div>
+        <div class="meta">⏱ ${fmtTime(p.pressedAt)}</div>
+      </div>`));
+    state.waiting.forEach(p => rows.push(`
+      <div class="tile waiting">
+        <span class="badge wait">WAITING</span>
+        <div class="pos">#${p.playerId}</div>
+        <div class="ranknum">in line</div>
+        <div class="name">${esc(p.device)}</div>
+        <div class="meta">joined ${fmtTime(p.joinedAt)}</div>
+      </div>`));
+    tiles.innerHTML = rows.length ? rows.join('') : '<div class="empty">No players yet — share the QR code!</div>';
+
+    // history
+    const h = $('history');
+    if (!state.sessions.length) { h.innerHTML = '<div class="empty" style="padding:20px 0">No completed sessions yet.</div>'; return; }
+    h.innerHTML = [...state.sessions].reverse().map(s => `
+      <div class="sessRow">
+        <div class="head">
+          <span>Session #${s.id}</span>
+          <small>${fmtDate(s.startedAt)} ${fmtTime(s.startedAt)} → ${fmtTime(s.endedAt)} · ${s.presses.length} press${s.presses.length===1?'':'es'}</small>
+        </div>
+        ${s.presses.length ? `<table>
+          <tr><th>Rank</th><th>Player</th><th>Device</th><th>Time</th><th>Δ ms</th></tr>
+          ${s.presses.map(p => `<tr class="${p.rank===1?'w1':''}">
+            <td>${ORD(p.rank)}</td><td>#${p.playerId}</td><td>${esc(p.device)}</td>
+            <td>${fmtTime(p.pressedAt)}</td><td>${p.pressedAt - s.startedAt}ms</td>
+          </tr>`).join('')}
+        </table>` : '<div style="color:#475569;font-size:13px;margin-top:8px">No presses.</div>'}
+      </div>`).join('');
   }
+
   const ORD = n => n===1?'1st':n===2?'2nd':n===3?'3rd':n+'th';
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtTime = ts => new Date(ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const fmtDate = ts => new Date(ts).toLocaleDateString([], {month:'short',day:'numeric'});
 })();
 </script>
 </body>
