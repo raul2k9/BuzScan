@@ -73,6 +73,22 @@
   #status b { color:#fbbf24; }
   #torchNote { font-size:12px; color:#64748b; }
   #confetti { position:fixed; inset:0; pointer-events:none; z-index:15; overflow:hidden; }
+  #blankOverlay { position:fixed; inset:0; background:#000; z-index:80; display:none; }
+  #spotOverlay {
+    position:fixed; inset:0; z-index:70; display:none;
+    background: radial-gradient(circle at 50% 40%, #fde047 0%, #f59e0b 45%, #b45309 100%);
+    animation:spotblink .4s ease-in-out infinite alternate;
+    align-items:center; justify-content:center; flex-direction:column; gap:10px;
+    text-align:center; color:#422006;
+  }
+  #spotOverlay .big { font-size:clamp(50px,16vw,110px); font-weight:900; }
+  #spotOverlay .small { font-size:clamp(20px,6vw,34px); font-weight:800; }
+  @keyframes spotblink { from{filter:brightness(.6)} to{filter:brightness(1.6)} }
+  #screenStrobe {
+    position:fixed; inset:0; z-index:60; display:none; pointer-events:none;
+    background:#fff; animation:strobe .3s steps(2) infinite;
+  }
+  @keyframes strobe { 0%{opacity:1} 50%{opacity:0} 100%{opacity:1} }
   .cf { position:absolute; top:-20px; width:10px; height:16px; border-radius:2px; animation:fall linear infinite; }
   @keyframes fall { to { transform: translateY(110vh) rotate(720deg); } }
 </style>
@@ -93,8 +109,11 @@
   <div id="torchNote"></div>
 </div>
 
-<div id="bottombar" id="deviceBar">—</div>
+<div id="bottombar">—</div>
 <div id="confetti"></div>
+<div id="blankOverlay"></div>
+<div id="spotOverlay"><div class="big">🏆 1ST</div><div class="small">YOU WON THE BUZZER!</div></div>
+<div id="screenStrobe"></div>
 
 <script>
 (() => {
@@ -190,14 +209,14 @@
       torchNote.textContent = 'Torch: supported ✓';
       return torchStream;
     } catch(e) {
-      torchNote.textContent = 'Torch not supported on this device';
+      torchNote.textContent = 'Torch unavailable — using screen flash instead';
       return null;
     }
   }
   async function torchFlashStart() {
     if (!torchAllowed || torchTimer) return;
     const s = await ensureTorch();
-    if (!s) return;
+    if (!s) { startScreenStrobe(); return; }
     const track = s.getVideoTracks()[0];
     try { await track.applyConstraints({ advanced: [{ torch: true }] }); } catch(e) {}
     torchOn = true;
@@ -209,7 +228,13 @@
   function stopTorch() {
     clearInterval(torchTimer); torchTimer = null; torchOn = false;
     if (torchStream) { torchStream.getTracks().forEach(t => t.stop()); torchStream = null; }
+    stopScreenStrobe();
   }
+  function startScreenStrobe() { $('screenStrobe').style.display = 'block'; }
+  function stopScreenStrobe() { $('screenStrobe').style.display = 'none'; }
+
+  // vibration capability note (iOS Safari has none)
+  if (!('vibrate' in navigator)) torchNote.textContent = 'Note: this device does not support web vibration';
 
   function confetti() {
     const box = $('confetti');
@@ -281,6 +306,23 @@
   socket.on('session:start', () => { sessionActive = true; resetForNewSession(); setLive(); });
   socket.on('session:end', () => { sessionActive = false; setLive(); });
   socket.on('game:reset', () => location.reload());
+
+  // spotlight: host highlights the winner of a session
+  socket.on('spotlight', ({ winnerPlayerId }) => {
+    if (playerId === winnerPlayerId) {
+      $('spotOverlay').style.display = 'flex';
+      startWinnerSound();
+      torchFlashStart();
+    } else {
+      $('blankOverlay').style.display = 'block';
+    }
+  });
+  socket.on('spotlight:off', () => {
+    $('blankOverlay').style.display = 'none';
+    $('spotOverlay').style.display = 'none';
+    if (!isWinner) { stopWinnerSound(); stopTorch(); }
+    else if (!torchAllowed) stopTorch();
+  });
 
   socket.on('player:ranked', (d) => { if (d.playerId === playerId) handleRanked(d); });
 

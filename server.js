@@ -196,6 +196,23 @@ io.on('connection', (socket) => {
     broadcastAdminState();
   });
 
+  socket.on('admin:spotlight', ({ sessionId } = {}) => {
+    if (!socket.data.admin) return;
+    const sess = sessionId === current?.id
+      ? current
+      : pastSessions.find(s => s.id === sessionId);
+    const winner = sess?.presses.find(p => p.rank === 1);
+    if (!winner) return;
+    io.emit('spotlight', { sessionId: sess.id, winnerPlayerId: winner.playerId });
+    broadcastAdminState();
+  });
+
+  socket.on('admin:spotlightOff', () => {
+    if (!socket.data.admin) return;
+    io.emit('spotlight:off');
+    broadcastAdminState();
+  });
+
   socket.on('admin:torch', (enabled) => {
     if (!socket.data.admin) return;
     torchEnabled = !!enabled;

@@ -85,8 +85,13 @@
     border:1px solid rgba(255,255,255,.08); border-radius:14px; padding:14px 16px; margin-bottom:10px;
     background:rgba(255,255,255,.03);
   }
-  .sessRow .head { display:flex; justify-content:space-between; align-items:center; font-size:14px; font-weight:700; color:#e2e8f0; }
+  .sessRow .head { display:flex; justify-content:space-between; align-items:center; font-size:14px; font-weight:700; color:#e2e8f0; gap:10px; }
   .sessRow .head small { color:#64748b; font-weight:500; }
+  .spotBtn {
+    padding:6px 12px; border-radius:10px; border:1px solid rgba(250,204,21,.5); cursor:pointer;
+    background:rgba(250,204,21,.12); color:#fbbf24; font-size:12px; font-weight:800; white-space:nowrap;
+  }
+  .spotBtn.on { background:#fbbf24; color:#422006; }
   .sessRow table { width:100%; margin-top:10px; border-collapse:collapse; font-size:13px; }
   .sessRow td, .sessRow th { padding:6px 8px; text-align:left; color:#cbd5e1; }
   .sessRow th { color:#64748b; font-size:11px; text-transform:uppercase; letter-spacing:1px; }
@@ -128,7 +133,7 @@
     <div class="live"><span class="dot"></span><span id="liveTxt">connecting…</span></div>
   </header>
 
-  <div class="winnerBanner" id="winnerBanner"></div>
+  <div class="winnerBanner" id="winnerBanner"><span id="winnerTxt"></span> <button class="spotBtn" id="spotLiveBtn" style="margin-left:12px">✨ SPOT WINNER</button></div>
 
   <div class="grid">
     <div>
@@ -306,6 +311,15 @@
   $('torchBtn').onclick = () => socket.emit('admin:torch', !state?.torchEnabled);
   $('resetBtn').onclick = () => { if (confirm('Reset everything (players + sessions)?')) socket.emit('admin:reset'); };
 
+  // ---- spotlight ----
+  let spotSession = null;
+  function spot(sessionId) {
+    if (spotSession === sessionId) { socket.emit('admin:spotlightOff'); spotSession = null; }
+    else { socket.emit('admin:spotlight', { sessionId }); spotSession = sessionId; }
+    render();
+  }
+  $('spotLiveBtn').onclick = () => spot(state.sessionId);
+
   function renderControls() {
     const sb = $('sessBtn'), ab = $('armBtn'), tb = $('torchBtn');
     sb.textContent = state.sessionActive ? '⏹ STOP SESSION' : '▶ START SESSION';
@@ -326,7 +340,7 @@
     renderControls();
     const w = state.players.find(p => p.rank === 1);
     const wb = $('winnerBanner');
-    if (w) { wb.style.display = 'block'; wb.textContent = `🏆 Player #${w.playerId} (${esc(w.device)}) is WINNING — buzzed ${fmtTime(w.pressedAt)}`; }
+    if (w) { wb.style.display = 'block'; $('winnerTxt').textContent = `🏆 Player #${w.playerId} (${esc(w.device)}) is WINNING — buzzed ${fmtTime(w.pressedAt)}`; $('spotLiveBtn').className = 'spotBtn' + (spotSession === state.sessionId ? ' on' : ''); }
     else wb.style.display = 'none';
 
     const tiles = $('tiles');
@@ -356,6 +370,7 @@
       <div class="sessRow">
         <div class="head">
           <span>Session #${s.id}</span>
+          ${s.presses.find(p=>p.rank===1) ? `<button class="spotBtn ${spotSession===s.id?'on':''}" onclick="window.__spot(${s.id})">✨ SPOT WINNER</button>` : ''}
           <small>${fmtDate(s.startedAt)} ${fmtTime(s.startedAt)} → ${fmtTime(s.endedAt)} · ${s.presses.length} press${s.presses.length===1?'':'es'}</small>
         </div>
         ${s.presses.length ? `<table>
@@ -368,6 +383,7 @@
       </div>`).join('');
   }
 
+  window.__spot = spot;
   const ORD = n => n===1?'1st':n===2?'2nd':n===3?'3rd':n+'th';
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtTime = ts => new Date(ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
