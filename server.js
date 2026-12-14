@@ -167,6 +167,11 @@ io.on('connection', (socket) => {
   socket.on('admin:arm', (val) => {
     if (!socket.data.admin) return;
     armed = !!val;
+    if (armed && !current) {
+      // arming with no live session starts one automatically
+      current = { id: nextSessionId++, startedAt: Date.now(), presses: [] };
+      io.emit('session:start', { sessionId: current.id });
+    }
     io.emit('arm:update', { armed });
     broadcastAdminState();
   });
@@ -185,6 +190,8 @@ io.on('connection', (socket) => {
     pastSessions.push(current);
     const done = current;
     current = null;
+    armed = false;
+    io.emit('arm:update', { armed });
     io.emit('session:end', { sessionId: done.id });
     broadcastAdminState();
   });
