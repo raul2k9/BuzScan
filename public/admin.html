@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BuzScan Admin</title>
+<title>StrikeOne eBuzzer — Admin</title>
 <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
@@ -72,6 +72,12 @@
   .badge.pressed { background:rgba(34,197,94,.2); color:#4ade80; border:1px solid rgba(34,197,94,.4); }
   .badge.wait { background:rgba(148,163,184,.12); color:#94a3b8; border:1px solid rgba(148,163,184,.3); }
   .empty { grid-column:1/-1; text-align:center; color:#475569; padding:50px 0; font-size:15px; }
+  footer {
+    position:fixed; left:0; right:0; bottom:0; z-index:50;
+    background:#800000; color:#FFD700; font-weight:700;
+    text-align:center; padding:12px 16px; font-size:14px; letter-spacing:.4px;
+  }
+  .wrap { padding-bottom:44px; }
   .winnerBanner {
     display:none; margin-bottom:18px; padding:16px 20px; border-radius:16px; text-align:center;
     background:linear-gradient(90deg, rgba(34,197,94,.25), rgba(250,204,21,.15));
@@ -83,7 +89,7 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>⚡ BuzScan Control</h1>
+    <h1>⚡ StrikeOne eBuzzer</h1>
     <div class="live"><span class="dot"></span><span id="liveTxt">connecting…</span></div>
   </header>
 
@@ -147,6 +153,7 @@
     </div>
   </div>
 </div>
+<footer>Designed &amp; Developed by ET Lab 1 CSR(A) in Dec 2026</footer>
 
 <script>
 (() => {
