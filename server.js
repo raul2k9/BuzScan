@@ -5,7 +5,8 @@ const { Server } = require('socket.io');
 const QRCode = require('qrcode');
 
 const PORT = process.env.PORT || 3000;
-const ADMIN_KEY = process.env.ADMIN_KEY || 'buzz-admin-2026';
+const ADMIN_USER = process.env.ADMIN_USER || 'admin';
+const ADMIN_PASS = process.env.ADMIN_PASS || 'admin123';
 
 const app = express();
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
@@ -77,8 +78,8 @@ app.get('/api/qr', async (req, res) => {
 io.on('connection', (socket) => {
   socket.data = {};
 
-  socket.on('admin:auth', (key, cb) => {
-    if (key === ADMIN_KEY) {
+  socket.on('admin:auth', ({ user, pass } = {}, cb) => {
+    if (user === ADMIN_USER && pass === ADMIN_PASS) {
       socket.data.admin = true;
       socket.join('admin');
       socket.emit('admin:authed', adminState());
@@ -159,5 +160,5 @@ io.on('connection', (socket) => {
 
 server.listen(PORT, () => {
   console.log(`BuzScan running on port ${PORT}`);
-  console.log(`Admin key: ${ADMIN_KEY}  (open /admin and enter it)`);
+  console.log(`Admin login: ${ADMIN_USER}  (open /admin)`);
 });

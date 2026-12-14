@@ -78,6 +78,27 @@
     text-align:center; padding:12px 16px; font-size:14px; letter-spacing:.4px;
   }
   .wrap { padding-bottom:44px; }
+  #loginOverlay {
+    position:fixed; inset:0; z-index:100; background:rgba(2,6,23,.95); backdrop-filter:blur(10px);
+    display:flex; align-items:center; justify-content:center; padding:24px;
+  }
+  #loginBox {
+    width:min(360px,92vw); background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.1);
+    border-radius:22px; padding:30px 26px; text-align:center;
+  }
+  #loginBox h2 { font-size:22px; font-weight:800; margin-bottom:6px; color:#fbbf24; text-transform:none; letter-spacing:.3px; }
+  #loginBox p { font-size:13px; color:#94a3b8; margin-bottom:18px; }
+  #loginBox input {
+    width:100%; padding:14px 16px; margin-bottom:12px; font-size:15px; border-radius:12px;
+    border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.06); color:#fff; outline:none;
+  }
+  #loginBox input:focus { border-color:#f87171; box-shadow:0 0 16px rgba(248,113,113,.3); }
+  #loginBtn {
+    width:100%; padding:14px; border:none; border-radius:12px; font-size:16px; font-weight:800; cursor:pointer;
+    background:linear-gradient(135deg,#ef4444,#b91c1c); color:#fff; letter-spacing:1px;
+  }
+  #loginBtn:active { transform:scale(.97); }
+  #loginErr { color:#f87171; font-size:13px; margin-top:10px; min-height:18px; }
   .winnerBanner {
     display:none; margin-bottom:18px; padding:16px 20px; border-radius:16px; text-align:center;
     background:linear-gradient(90deg, rgba(34,197,94,.25), rgba(250,204,21,.15));
@@ -155,6 +176,17 @@
 </div>
 <footer>Designed &amp; Developed by ET Lab 1 CSR(A) in Dec 2026</footer>
 
+<div id="loginOverlay">
+  <div id="loginBox">
+    <h2>⚡ StrikeOne eBuzzer</h2>
+    <p>Admin login</p>
+    <input id="userInput" placeholder="Username" autocomplete="username">
+    <input id="passInput" type="password" placeholder="Password" autocomplete="current-password">
+    <button id="loginBtn">LOGIN</button>
+    <div id="loginErr"></div>
+  </div>
+</div>
+
 <script>
 (() => {
   const $ = id => document.getElementById(id);
@@ -168,13 +200,21 @@
   socket.on('disconnect', () => $('liveTxt').textContent = 'reconnecting…');
 
   // ---- auth ----
-  const savedKey = localStorage.getItem('buzscan_key');
-  function tryAuth(key) {
-    socket.emit('admin:auth', key, (res) => {
-      if (res?.ok) { localStorage.setItem('buzscan_key', key); init(); }
-      else { const k = prompt('Enter admin key:'); if (k) tryAuth(k.trim()); }
+  const overlay = $('loginOverlay');
+  const saved = JSON.parse(localStorage.getItem('buzscan_creds') || 'null');
+  function tryAuth(user, pass) {
+    socket.emit('admin:auth', { user, pass }, (res) => {
+      if (res?.ok) {
+        localStorage.setItem('buzscan_creds', JSON.stringify({ user, pass }));
+        overlay.style.display = 'none';
+        init();
+      } else {
+        $('loginErr').textContent = 'Invalid username or password';
+      }
     });
   }
+  $('loginBtn').onclick = () => tryAuth($('userInput').value.trim(), $('passInput').value);
+  $('passInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('loginBtn').click(); });
 
   function init() {
     if (inited || !state) return;
@@ -188,7 +228,7 @@
     loadSettingsUI(state.settings);
   }
 
-  if (savedKey) tryAuth(savedKey); else tryAuth(prompt('Enter admin key:') || '');
+  if (saved) tryAuth(saved.user, saved.pass);
 
   // ---- settings UI ----
   const vibType = $('vibType'), vibMs = $('vibMs'), vibRep = $('vibRep'), soundType = $('soundType'), volume = $('volume');
