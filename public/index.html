@@ -147,7 +147,8 @@
   const deviceLabel = `${navigator.userAgent.includes('Android') ? 'Android' : /iP(hone|ad|od)/.test(navigator.userAgent) ? 'iOS' : 'Device'} · ${screen.width}×${screen.height}`;
   bottombar.textContent = deviceLabel;
 
-  let responseFeatures = {}, responseSession = null;
+  let responseFeatures = {}, responseSession = null, nameSaved = false;
+  const mediaReady = () => myRank != null && (!responseFeatures.name || nameSaved);
   let capture = null, captureGeneration = 0, holding = false;
   const message = text => { $('responseMessage').textContent = text; };
   function cancelCapture() {
@@ -166,9 +167,10 @@
   function renderResponses() {
     const visible = myRank != null && Object.values(responseFeatures).some(Boolean);
     $('responses').style.display = visible ? 'block' : 'none';
-    for (const kind of ['name', 'selfie', 'audio', 'video']) $(kind + 'Response').hidden = !responseFeatures[kind];
+    for (const kind of ['name', 'selfie', 'audio', 'video']) $(kind + 'Response').hidden = !responseFeatures[kind] || (kind !== 'name' && !mediaReady());
+    if (visible && responseFeatures.name && !nameSaved) message('Save your name first to access enabled photo and recording options.');
     $('responseSession').textContent = 'Session #' + responseSession;
-    if (!visible || (capture && !responseFeatures[capture.kind])) cancelCapture();
+    if (!visible || !mediaReady() || (capture && !responseFeatures[capture.kind])) cancelCapture();
   }
   async function sendResponse(kind, blob) {
     const sessionId = responseSession;
@@ -179,13 +181,19 @@
       payload.bytes = await blob.arrayBuffer(); payload.mime = blob.type;
     }
     message('Sending…');
-    socket.timeout(20000).emit('player:response', payload, (err, result) => message(err ? 'Upload failed. Please retry.' : result.error || 'Saved for the host.'));
+    socket.timeout(20000).emit('player:response', payload, (err, result) => {
+      if (!err && result.ok && kind === 'name' && sessionId === responseSession) { nameSaved = true; renderResponses(); }
+      message(err ? 'Upload failed. Please retry.' : result.error || 'Saved for the host. Tap an enabled option to grant camera or microphone access.');
+    });
   }
   $('saveName').onclick = () => sendResponse('name');
-  $('selfieFile').onclick = () => { stopWinnerSound(); stopTorch(); };
+  $('selfieFile').onclick = e => {
+    if (!responseFeatures.selfie || !mediaReady()) { e.preventDefault(); return; }
+    stopWinnerSound(); stopTorch();
+  };
   $('selfieFile').onchange = async e => {
     const file = e.target.files[0], sessionId = responseSession;
-    if (!file || !responseFeatures.selfie) return;
+    if (!file || !responseFeatures.selfie || !mediaReady()) return;
     stopTorch();
     try {
       const image = await createImageBitmap(file);
@@ -199,7 +207,7 @@
     e.target.value = '';
   };
   async function startCapture(kind) {
-    if (capture || !responseFeatures[kind] || myRank == null) return;
+    if (capture || !responseFeatures[kind] || !mediaReady()) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return message('Recording is not supported in this browser.');
     const generation = ++captureGeneration, sessionId = responseSession;
     stopWinnerSound(); stopTorch();
@@ -238,7 +246,7 @@
   $('recordVideo').onclick = () => startCapture('video');
   $('stopVideo').onclick = stopCapture;
   window.addEventListener('pagehide', cancelCapture);
-  socket.on('response:features', value => { cancelCapture(); responseFeatures = value; renderResponses(); });
+  socket.on('response:features', value => { cancelCapture(); responseFeatures = value; if (!mediaReady() || !(value.selfie || value.video)) stopTorch(); renderResponses(); });
 
   // ---------- audio ----------
   let actx = null;
@@ -310,6 +318,9 @@
   async function ensureTorch() {
     if (torchStream) return torchStream;
     try {
+      if (!mediaReady() || !(responseFeatures.selfie || responseFeatures.video)) return null;
+      const permission = await navigator.permissions?.query({ name: 'camera' });
+      if (permission?.state !== 'granted') return null;
       torchStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 } },
         audio: false,
@@ -388,7 +399,7 @@
   }
 
   function resetForNewSession() {
-    myRank = null; isWinner = false;
+    myRank = null; isWinner = false; nameSaved = false;
     cancelCapture(); renderResponses();
     stopWinnerSound(); stopTorch();
     refreshButton();

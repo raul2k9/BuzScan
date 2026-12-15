@@ -174,6 +174,7 @@ io.on('connection', (socket) => {
     const press = session?.presses.find(p => p.playerId === socket.data.playerId);
     if (!press || !responseFeatures[kind]) return reply({ error: 'This response option is disabled or no buzz was recorded.' });
     press.response ||= {};
+    if (kind !== 'name' && responseFeatures.name && !press.response.name) return reply({ error: 'Save your name before sending media.' });
     if (kind === 'name') {
       if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 60) return reply({ error: 'Enter a name (1–60 characters).' });
       press.response.name = data.text.trim();
