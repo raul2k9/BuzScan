@@ -91,7 +91,15 @@
   @keyframes strobe { 0%{opacity:1} 50%{opacity:0} 100%{opacity:1} }
   .cf { position:absolute; top:-20px; width:10px; height:16px; border-radius:2px; animation:fall linear infinite; }
   @keyframes fall { to { transform: translateY(110vh) rotate(720deg); } }
-  #responses { display:none; position:fixed; bottom:24px; left:4%; width:92%; max-height:42vh; overflow:auto; z-index:65; padding:16px; background:#0f172a; border:1px solid #475569; border-radius:18px; }
+  #responses { display:none; position:fixed; inset:0; overflow:auto; z-index:90; padding:60px 24px 32px; background:rgba(2,6,23,.98); text-align:center; }
+  #responses > * { max-width:560px; margin:12px auto; }
+  #recordingMeter { display:none; }
+  #waveform { width:100%; height:90px; background:#111d32; border-radius:14px; }
+  #recordingDot { display:inline-block; width:12px; height:12px; border-radius:50%; background:#ef4444; animation:recPulse 1s infinite; margin-right:8px; }
+  @keyframes recPulse { 50% { opacity:.3; } }
+  #answerStatus { position:fixed; bottom:30px; left:5%; width:90%; text-align:center; z-index:66; padding:12px; background:#0f172a; border-radius:12px; color:#fbbf24; }
+  #capturePreview { width:100% !important; max-height:35vh !important; border-radius:16px; }
+  #recordAudio, #recordVideo, #stopRecording { width:100%; min-height:60px; font-weight:700; }
   #responses button, #responses input { padding:12px; margin:5px 0; border-radius:10px; font-size:16px; max-width:100%; }
   #responses button { touch-action:none; background:#334155; color:white; border:1px solid #64748b; }
   #responses video { width:160px; max-height:120px; }
@@ -123,12 +131,14 @@
 <section id="responses" aria-label="Your response">
   <strong>Your answer · <span id="responseSession"></span></strong>
   <div id="nameResponse"><input id="answerName" maxlength="60" placeholder="Your name"><button id="saveName">Save name</button></div>
-  <div id="selfieResponse"><label>Take a selfie <input id="selfieFile" type="file" accept="image/jpeg,image/png" capture="user"></label></div>
-  <div id="audioResponse"><button id="talkButton">Hold to talk (max 30s)</button></div>
-  <div id="videoResponse"><button id="recordVideo">Record video answer (max 30s)</button><button id="stopVideo" hidden>Stop &amp; send video</button></div>
+  <div id="audioResponse"><button id="recordAudio">Press to record Audio to Answer</button></div>
+  <div id="videoResponse"><button id="recordVideo">Press to record Video to Answer</button></div>
   <video id="capturePreview" autoplay muted playsinline hidden></video>
-  <div id="responseMessage" role="status">Submissions are shared with the host and stored temporarily.</div>
+  <div id="recordingMeter"><p><span id="recordingDot"></span><strong id="recordingTimer">00:00 / 00:30</strong></p><canvas id="waveform" width="560" height="100" aria-label="Live microphone waveform"></canvas></div>
+  <button id="stopRecording" hidden>Stop recording &amp; submit answer</button>
+  <div id="responseMessage" role="status">Record up to 30 seconds. Your answer is shared with the host.</div>
 </section>
+<div id="answerStatus" hidden><span id="answerStatusText" role="status"></span> <button id="retryAnswer" hidden>Resubmit answer</button></div>
 
 <script>
 (() => {
@@ -148,8 +158,9 @@
   bottombar.textContent = deviceLabel;
 
   let responseFeatures = {}, responseSession = null, nameSaved = false;
-  const mediaReady = () => myRank != null && (!responseFeatures.name || nameSaved);
-  let capture = null, captureGeneration = 0, holding = false;
+  let answerTurn = null, uploadPending = false, permissionPending = false;
+  const mediaReady = () => answerTurn?.canAnswer && answerTurn.status !== 'submitted' && (!responseFeatures.name || nameSaved);
+  let capture = null, captureGeneration = 0, meterFrame = null, meterContext = null;
   const message = text => { $('responseMessage').textContent = text; };
   function cancelCapture() {
     captureGeneration++;
@@ -162,60 +173,95 @@
     }
     $('capturePreview').srcObject = null;
     $('capturePreview').hidden = true;
-    $('stopVideo').hidden = true;
+    $('stopRecording').hidden = true;
+    stopMeter();
+    permissionPending = false;
   }
   function renderResponses() {
-    const visible = myRank != null && Object.values(responseFeatures).some(Boolean);
+    const enabled = responseFeatures.audio || responseFeatures.video;
+    const visible = answerTurn?.canAnswer && answerTurn.status !== 'submitted' && enabled;
     $('responses').style.display = visible ? 'block' : 'none';
-    for (const kind of ['name', 'selfie', 'audio', 'video']) $(kind + 'Response').hidden = !responseFeatures[kind] || (kind !== 'name' && !mediaReady());
-    if (visible && responseFeatures.name && !nameSaved) message('Save your name first to access enabled photo and recording options.');
+    $('nameResponse').hidden = !responseFeatures.name || nameSaved;
+    for (const kind of ['audio', 'video']) $(kind + 'Response').hidden = !responseFeatures[kind] || !mediaReady() || !!capture || permissionPending || uploadPending;
+    if (visible && responseFeatures.name && !nameSaved) message('Save your name first to access recording options.');
     $('responseSession').textContent = 'Session #' + responseSession;
-    if (!visible || !mediaReady() || (capture && !responseFeatures[capture.kind])) cancelCapture();
+    $('answerStatus').hidden = !answerTurn || !enabled || visible;
+    const labels = { submitted:'Answer submitted successfully. Waiting for the host to review.', wrong:'Your answer was marked wrong. The next ranked participant can now answer.', correct:'Your answer was marked correct.' };
+    $('answerStatusText').textContent = labels[answerTurn?.status] || (answerTurn?.canAnswer ? 'It is your turn to answer.' : 'Waiting for your turn to answer.');
+    $('retryAnswer').hidden = !(answerTurn?.canAnswer && answerTurn.status === 'submitted' && responseFeatures.resubmit);
+    if (!visible || (capture && !responseFeatures[capture.kind])) cancelCapture();
+  }
+  function stopMeter() {
+    cancelAnimationFrame(meterFrame);
+    meterFrame = null;
+    if (meterContext) meterContext.close().catch(() => {});
+    meterContext = null;
+    $('recordingMeter').style.display = 'none';
+  }
+  function startMeter(stream) {
+    $('recordingMeter').style.display = 'block';
+    const canvas = $('waveform'), ctx = canvas.getContext('2d'), startedAt = performance.now();
+    let analyser, samples;
+    try {
+      meterContext = new (window.AudioContext || window.webkitAudioContext)();
+      meterContext.resume().catch(() => {});
+      analyser = meterContext.createAnalyser(); analyser.fftSize = 512;
+      meterContext.createMediaStreamSource(stream).connect(analyser);
+      samples = new Uint8Array(analyser.fftSize);
+    } catch (err) { message('Recording; live waveform is unavailable on this browser.'); }
+    const draw = () => {
+      const seconds = Math.min(30, Math.floor((performance.now() - startedAt) / 1000));
+      $('recordingTimer').textContent = '00:' + String(seconds).padStart(2, '0') + ' / 00:30';
+      ctx.fillStyle = '#111d32'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2; ctx.beginPath();
+      if (analyser) analyser.getByteTimeDomainData(samples);
+      for (let i = 0; i < 512; i++) {
+        const x = i * canvas.width / 511, y = (samples ? samples[i] / 255 : .5) * canvas.height;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke(); meterFrame = requestAnimationFrame(draw);
+    };
+    draw();
   }
   async function sendResponse(kind, blob) {
     const sessionId = responseSession;
-    const payload = { kind, sessionId };
+    const payload = { kind, sessionId, revision: answerTurn?.revision || 0 };
+    if (!answerTurn?.canAnswer || uploadPending) return;
     if (kind === 'name') payload.text = $('answerName').value;
     else {
       if (blob.size > 5 * 1024 * 1024) return message('File exceeds 5 MB. Please record a shorter answer.');
       payload.bytes = await blob.arrayBuffer(); payload.mime = blob.type;
     }
-    message('Sending…');
+    uploadPending = true; renderResponses(); message('Submitting answer…');
     socket.timeout(20000).emit('player:response', payload, (err, result) => {
-      if (!err && result.ok && kind === 'name' && sessionId === responseSession) { nameSaved = true; renderResponses(); }
-      message(err ? 'Upload failed. Please retry.' : result.error || 'Saved for the host. Tap an enabled option to grant camera or microphone access.');
+      if (sessionId !== responseSession || payload.revision !== answerTurn?.revision) return;
+      uploadPending = false;
+      if (!err && result.ok) {
+        if (kind === 'name') nameSaved = true;
+        else if (answerTurn) answerTurn.status = 'submitted';
+      }
+      renderResponses();
+      message(err ? 'Upload failed. Please record again to retry.' : result.error || 'Saved successfully.');
     });
   }
   $('saveName').onclick = () => sendResponse('name');
-  $('selfieFile').onclick = e => {
-    if (!responseFeatures.selfie || !mediaReady()) { e.preventDefault(); return; }
-    stopWinnerSound(); stopTorch();
-  };
-  $('selfieFile').onchange = async e => {
-    const file = e.target.files[0], sessionId = responseSession;
-    if (!file || !responseFeatures.selfie || !mediaReady()) return;
-    stopTorch();
-    try {
-      const image = await createImageBitmap(file);
-      const canvas = document.createElement('canvas');
-      const scale = Math.min(1, 960 / Math.max(image.width, image.height));
-      canvas.width = image.width * scale; canvas.height = image.height * scale;
-      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-      image.close();
-      canvas.toBlob(blob => { if (blob && responseFeatures.selfie && sessionId === responseSession) sendResponse('selfie', blob); }, 'image/jpeg', .8);
-    } catch (err) { message('Photo could not be read. Choose a JPEG or PNG.'); }
-    e.target.value = '';
+  $('retryAnswer').onclick = () => {
+    socket.timeout(10000).emit('answer:review', { action:'resubmit', sessionId:responseSession, playerId, revision:answerTurn?.revision || 0 }, (err, result) => {
+      if (err || result.error) $('answerStatusText').textContent = result?.error || 'Could not request resubmission.';
+    });
   };
   async function startCapture(kind) {
-    if (capture || !responseFeatures[kind] || !mediaReady()) return;
+    if (capture || permissionPending || uploadPending || !responseFeatures[kind] || !mediaReady()) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return message('Recording is not supported in this browser.');
-    const generation = ++captureGeneration, sessionId = responseSession;
+    const generation = ++captureGeneration, sessionId = responseSession, revision = answerTurn.revision;
+    permissionPending = true; renderResponses();
     stopWinnerSound(); stopTorch();
     message('Allow microphone' + (kind === 'video' ? ' and camera' : '') + ' access to record.');
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio:true, video: kind === 'video' ? { facingMode:'user', width:320, height:240 } : false });
-      if (generation !== captureGeneration || sessionId !== responseSession || !responseFeatures[kind] || (kind === 'audio' && !holding)) { stream.getTracks().forEach(t => t.stop()); return; }
+      if (generation !== captureGeneration || sessionId !== responseSession || revision !== answerTurn?.revision || !mediaReady() || !responseFeatures[kind]) { stream.getTracks().forEach(t => t.stop()); return; }
+      permissionPending = false;
       const candidates = kind === 'audio' ? ['audio/webm', 'audio/mp4'] : ['video/webm', 'video/mp4'];
       const mimeType = candidates.find(t => MediaRecorder.isTypeSupported(t));
       const recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond:400000, audioBitsPerSecond:64000 });
@@ -227,26 +273,37 @@
       };
       recorder.onstop = () => {
         clearTimeout(entry.timer); stream.getTracks().forEach(t => t.stop());
-        if (capture === entry) { capture = null; $('capturePreview').hidden = true; $('capturePreview').srcObject = null; $('stopVideo').hidden = true; }
-        if (!entry.discard && sessionId === responseSession && responseFeatures[kind]) sendResponse(kind, new Blob(entry.chunks, { type:recorder.mimeType }));
+        if (capture === entry) { capture = null; $('capturePreview').hidden = true; $('capturePreview').srcObject = null; $('stopRecording').hidden = true; stopMeter(); }
+        if (!entry.discard && sessionId === responseSession && revision === answerTurn?.revision && mediaReady() && responseFeatures[kind]) sendResponse(kind, new Blob(entry.chunks, { type:recorder.mimeType }));
+        else renderResponses();
       };
       recorder.onerror = () => { message('Recording failed. Please retry.'); cancelCapture(); };
-      if (kind === 'video') { $('capturePreview').srcObject = stream; $('capturePreview').hidden = false; $('stopVideo').hidden = false; }
+      if (kind === 'video') { $('capturePreview').srcObject = stream; $('capturePreview').hidden = false; }
       recorder.start(250);
+      startMeter(stream); renderResponses(); $('stopRecording').hidden = false;
       entry.timer = setTimeout(stopCapture, 30000);
-      message('Recording… ' + (kind === 'audio' ? 'release to send.' : 'tap Stop to send.'));
-    } catch (err) { stream?.getTracks().forEach(t => t.stop()); message('Camera/microphone unavailable or permission denied. Check browser permissions and retry.'); }
+      message('Recording ' + kind + '… Press Stop recording & submit when finished.');
+    } catch (err) {
+      stream?.getTracks().forEach(t => t.stop());
+      if (generation !== captureGeneration) return;
+      cancelCapture(); renderResponses(); message('Camera/microphone unavailable or permission denied. Check browser permissions and retry.');
+    }
   }
   function stopCapture() { if (capture?.recorder.state === 'recording') capture.recorder.stop(); }
-  $('talkButton').onpointerdown = e => { e.preventDefault(); holding = true; e.target.setPointerCapture(e.pointerId); startCapture('audio'); };
-  $('talkButton').onpointerup = () => { holding = false; stopCapture(); };
-  $('talkButton').onpointercancel = () => { holding = false; cancelCapture(); };
-  $('talkButton').onkeydown = e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); holding = true; startCapture('audio'); } };
-  $('talkButton').onkeyup = e => { if (e.key === ' ' || e.key === 'Enter') { holding = false; stopCapture(); } };
+  $('recordAudio').onclick = () => startCapture('audio');
   $('recordVideo').onclick = () => startCapture('video');
-  $('stopVideo').onclick = stopCapture;
+  $('stopRecording').onclick = stopCapture;
   window.addEventListener('pagehide', cancelCapture);
-  socket.on('response:features', value => { cancelCapture(); responseFeatures = value; if (!mediaReady() || !(value.selfie || value.video)) stopTorch(); renderResponses(); });
+  socket.on('response:features', value => { cancelCapture(); responseFeatures = value; if (!mediaReady() || !value.video) stopTorch(); renderResponses(); });
+  socket.on('answer:turn', turn => {
+    if (responseSession !== turn.sessionId && !turn.canAnswer) return;
+    const changed = responseSession !== turn.sessionId || answerTurn?.revision !== turn.revision || answerTurn?.canAnswer !== turn.canAnswer;
+    if (changed) { cancelCapture(); uploadPending = false; }
+    responseSession = turn.sessionId; answerTurn = turn; nameSaved = !!turn.name;
+    if (turn.canAnswer && turn.status !== 'submitted' && (responseFeatures.audio || responseFeatures.video)) { stopWinnerSound(); stopTorch(); }
+    renderResponses();
+    if (turn.status === 'retry') message('The host or you requested a resubmission. Record your answer again.');
+  });
 
   // ---------- audio ----------
   let actx = null;
@@ -318,7 +375,7 @@
   async function ensureTorch() {
     if (torchStream) return torchStream;
     try {
-      if (!mediaReady() || !(responseFeatures.selfie || responseFeatures.video)) return null;
+      if (!mediaReady() || !responseFeatures.video) return null;
       const permission = await navigator.permissions?.query({ name: 'camera' });
       if (permission?.state !== 'granted') return null;
       torchStream = await navigator.mediaDevices.getUserMedia({
@@ -399,7 +456,7 @@
   }
 
   function resetForNewSession() {
-    myRank = null; isWinner = false; nameSaved = false;
+    myRank = null; isWinner = false; nameSaved = false; answerTurn = null; responseSession = null; uploadPending = false;
     cancelCapture(); renderResponses();
     stopWinnerSound(); stopTorch();
     refreshButton();

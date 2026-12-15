@@ -163,11 +163,11 @@
         <h2>Post-buzz Responses</h2>
         <div id="featureControls">
           <label><input type="checkbox" data-feature="name"> Allow name entry</label><br>
-          <label><input type="checkbox" data-feature="selfie"> Allow selfie</label><br>
-          <label><input type="checkbox" data-feature="audio"> Allow push-to-talk answer</label><br>
-          <label><input type="checkbox" data-feature="video"> Allow video answer</label>
+          <label><input type="checkbox" data-feature="audio"> Allow audio answer</label><br>
+          <label><input type="checkbox" data-feature="video"> Allow video answer</label><br>
+          <label><input type="checkbox" data-feature="resubmit"> Allow participant to resubmit</label>
         </div>
-        <p style="font-size:12px;color:#94a3b8;margin:12px 0">Applies live to every phone after buzzing. Media: 30s / 5 MB each. Temporary storage: <span id="storageUsage">0</span> / 64 MB. Download before reset, restart or deployment.</p>
+        <p style="font-size:12px;color:#94a3b8;margin:12px 0">Only the current ranked participant can answer. Mark wrong to pass to the next rank. Switches apply live. Media: 30s / 5 MB each. Temporary storage: <span id="storageUsage">0</span> / 64 MB. Download before reset, restart or deployment.</p>
         <h2>Feedback Controls</h2>
         <div class="ctrl">
           <label>Vibration type</label>
@@ -220,9 +220,6 @@
 </div>
 <footer>Designed &amp; Developed by ET Lab 1 CSR(A) in Dec 2026</footer>
 
-<dialog id="mediaDialog" style="margin:auto;padding:24px;background:#0f172a;color:white;border:1px solid #64748b;border-radius:16px;max-width:90vw">
-  <button id="closeMedia">Close</button><div id="mediaContent"></div><a id="downloadMedia" style="color:#fbbf24">Download recording</a>
-</dialog>
 <div id="loginOverlay">
   <div id="loginBox">
     <h2>⚡ StrikeOne eBuzzer</h2>
@@ -318,35 +315,95 @@
     document.querySelectorAll('[data-feature]').forEach(el => { value[el.dataset.feature] = el.checked; });
     socket.emit('admin:responseFeatures', value);
   });
-  function responseHTML(p) {
+  const mediaCache = new Map(), pendingMedia = new Set();
+  function responseHTML(p, sessionId) {
     const response = p.response || {};
-    return `<div>${response.name ? `<strong>${esc(response.name)}</strong><br>` : ''}${['selfie', 'audio', 'video'].filter(k => response[k]).map(k => `<button class="copyBtn" data-media="${esc(response[k].key)}" data-kind="${k}">View ${k} / Download</button>`).join('')}</div>`;
+    const session = state.sessionId === sessionId ? state : state.sessions.find(s => s.id === sessionId);
+    const active = !session?.resolved && p.rank === (session?.answerRank || 1);
+    const review = action => `data-review="${action}" data-session="${sessionId}" data-player="${p.playerId}" data-revision="${p.revision || 0}"`;
+    return `<div class="answerReview">${response.name ? `<strong>${esc(response.name)}</strong><br>` : ''}
+      <p>${esc(p.answerStatus || (active ? 'Your current answering participant' : 'Waiting for turn'))}</p>
+      ${['audio', 'video'].filter(k => response[k]).map(k => `<div class="inlineMedia" data-media="${esc(response[k].key)}" data-version="${response[k].version}" data-kind="${k}">Loading ${k} preview…</div>`).join('')}
+      ${active ? `${p.answerStatus === 'submitted' ? `<button class="copyBtn" ${review('correct')}>Mark correct</button><button class="copyBtn" ${review('wrong')}>Mark wrong → next participant</button>` : ''}<button class="copyBtn" ${review('resubmit')}>Request resubmission</button>` : ''}
+    </div>`;
   }
-  let mediaUrl = null;
-  function closeMedia() {
-    $('mediaContent').replaceChildren();
-    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
-    mediaUrl = null;
-  }
-  $('closeMedia').onclick = () => $('mediaDialog').close();
-  $('mediaDialog').onclose = closeMedia;
-  document.addEventListener('click', e => {
-    const button = e.target.closest('[data-media]');
-    if (!button) return;
-    socket.timeout(20000).emit('admin:media', button.dataset.media, (error, result) => {
-      if (error || result.error) return alert('Recording unavailable. It may have been cleared by a restart.');
-      closeMedia();
-      mediaUrl = URL.createObjectURL(new Blob([result.bytes], { type:result.mime }));
-      const kind = button.dataset.kind;
-      const element = document.createElement(kind === 'selfie' ? 'img' : kind);
-      element.src = mediaUrl; element.style.maxWidth = '75vw'; element.style.maxHeight = '65vh';
-      if (kind !== 'selfie') { element.controls = true; element.preload = 'metadata'; }
-      else element.alt = 'Participant selfie';
-      $('mediaContent').append(element);
-      $('downloadMedia').href = mediaUrl;
-      $('downloadMedia').download = button.dataset.media.replaceAll(':', '-') + '.' + result.mime.split('/')[1];
-      if (!$('mediaDialog').open) $('mediaDialog').showModal();
+  function replaceContent(container, html) {
+    if (container.dataset.content === html) return;
+    const existing = new Map([...container.querySelectorAll('.inlineMedia')].map(el => [el.dataset.media + '@' + el.dataset.version, { element:el, playing:!!el.querySelector('audio,video') && !el.querySelector('audio,video').paused }]));
+    container.innerHTML = html; container.dataset.content = html;
+    container.querySelectorAll('.inlineMedia').forEach(el => {
+      const previous = existing.get(el.dataset.media + '@' + el.dataset.version);
+      if (previous) { el.replaceWith(previous.element); if (previous.playing) previous.element.querySelector('audio,video').play().catch(() => {}); }
     });
+  }
+  function mountMedia() {
+    const slots = [...document.querySelectorAll('.inlineMedia')];
+    const needed = new Set(slots.map(slot => slot.dataset.media + '@' + slot.dataset.version));
+    for (const [token, entry] of mediaCache) {
+      if (!needed.has(token)) { URL.revokeObjectURL(entry.url); mediaCache.delete(token); }
+    }
+    slots.forEach(slot => {
+      const { media:key, version, kind } = slot.dataset, token = key + '@' + version;
+      const entry = mediaCache.get(token);
+      if (entry) {
+        if (slot.dataset.loaded === token) return;
+        slot.dataset.loaded = token;
+        const player = document.createElement(kind);
+        player.src = entry.url; player.controls = true; player.preload = 'metadata';
+        player.style.width = '100%'; player.style.maxHeight = '200px';
+        if (kind === 'video') { player.playsInline = true; player.preload = 'auto'; }
+        const link = document.createElement('a'); link.href = entry.url;
+        link.download = key.replaceAll(':', '-') + '.' + entry.mime.split('/')[1]; link.textContent = 'Download ' + kind;
+        link.style.color = '#fbbf24';
+        slot.replaceChildren(player, link);
+        if (kind === 'audio') {
+          const label = document.createElement('div'); label.textContent = 'Audio answer · press play below';
+          slot.prepend(label);
+          if (entry.waveform) { const image = document.createElement('img'); image.src = entry.waveform; image.alt = 'Recorded audio waveform'; image.style.width = '100%'; slot.prepend(image); }
+        }
+      } else if (!pendingMedia.has(token)) {
+        pendingMedia.add(token);
+        socket.timeout(20000).emit('admin:media', key, (error, result) => {
+          pendingMedia.delete(token);
+          if (error || result.error) {
+            document.querySelectorAll('.inlineMedia').forEach(el => { if (el.dataset.media === key) el.textContent = 'Recording unavailable. Refresh to retry.'; });
+            return;
+          }
+          const entry = { url:URL.createObjectURL(new Blob([result.bytes], { type:result.mime })), mime:result.mime };
+          mediaCache.set(token, entry);
+          mountMedia();
+          if (kind === 'audio') drawAudioThumbnail(result.bytes, entry, token);
+        });
+      }
+    });
+  }
+  async function drawAudioThumbnail(bytes, entry, token) {
+    let context;
+    try {
+      context = new (window.AudioContext || window.webkitAudioContext)();
+      const buffer = await context.decodeAudioData(new Uint8Array(bytes).buffer);
+      const values = buffer.getChannelData(0), canvas = document.createElement('canvas');
+      canvas.width = 240; canvas.height = 64;
+      const ctx = canvas.getContext('2d'); ctx.fillStyle = '#111d32'; ctx.fillRect(0, 0, 240, 64); ctx.fillStyle = '#4ade80';
+      for (let x = 0; x < 120; x++) {
+        const start = Math.floor(x * values.length / 120), end = Math.floor((x + 1) * values.length / 120);
+        let peak = 0; for (let i = start; i < end; i++) peak = Math.max(peak, Math.abs(values[i]));
+        const height = Math.max(2, peak * 60); ctx.fillRect(x * 2, (64 - height) / 2, 1, height);
+      }
+      entry.waveform = canvas.toDataURL();
+      document.querySelectorAll('.inlineMedia').forEach(el => {
+        if (el.dataset.media + '@' + el.dataset.version !== token) return;
+        const image = document.createElement('img'); image.src = entry.waveform; image.alt = 'Recorded audio waveform'; image.style.width = '100%'; el.prepend(image);
+      });
+    } catch (error) {} finally { if (context) context.close().catch(() => {}); }
+  }
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-review]');
+    if (!button) return;
+    socket.timeout(10000).emit('answer:review', {
+      action:button.dataset.review, sessionId:Number(button.dataset.session),
+      playerId:Number(button.dataset.player), revision:Number(button.dataset.revision),
+    }, (error, result) => { if (error || result.error) alert(result?.error || 'Review request failed.'); });
   });
 
   // ---- session + arm + torch + reset ----
@@ -377,7 +434,7 @@
     tb.classList.toggle('off', !state.torchEnabled);
     $('sessId').textContent = state.sessionId ? '#' + state.sessionId : '—';
     $('sessStatus').textContent = state.sessionActive
-      ? (state.armed ? 'LIVE — presses accepted' : 'running — buzzer locked')
+      ? (state.armed ? 'LIVE — presses accepted' : 'running — buzzer locked') + (state.resolved ? ' · Answer accepted' : ' · Answering turn: ' + ORD(state.answerRank || 1))
       : 'no active session';
   }
 
@@ -401,7 +458,7 @@
         <div class="ranknum">Player #${p.playerId}</div>
         <div class="name">${esc(p.device)}</div>
         <div class="meta">⏱ ${fmtTime(p.pressedAt)}</div>
-        ${responseHTML(p)}
+        ${responseHTML(p, state.sessionId)}
       </div>`));
     state.waiting.forEach(p => rows.push(`
       <div class="tile waiting">
@@ -411,12 +468,12 @@
         <div class="name">${esc(p.device)}</div>
         <div class="meta">joined ${fmtTime(p.joinedAt)}</div>
       </div>`));
-    tiles.innerHTML = rows.length ? rows.join('') : '<div class="empty">No players yet — share the QR code!</div>';
+    replaceContent(tiles, rows.length ? rows.join('') : '<div class="empty">No players yet — share the QR code!</div>');
 
     // history
     const h = $('history');
-    if (!state.sessions.length) { h.innerHTML = '<div class="empty" style="padding:20px 0">No completed sessions yet.</div>'; return; }
-    h.innerHTML = [...state.sessions].reverse().map(s => `
+    if (!state.sessions.length) { h.innerHTML = '<div class="empty" style="padding:20px 0">No completed sessions yet.</div>'; mountMedia(); return; }
+    replaceContent(h, [...state.sessions].reverse().map(s => `
       <div class="sessRow">
         <div class="head">
           <span>Session #${s.id}</span>
@@ -426,11 +483,12 @@
         ${s.presses.length ? `<table>
           <tr><th>Rank</th><th>Player</th><th>Device</th><th>Time</th><th>Δ ms</th></tr>
           ${s.presses.map(p => `<tr class="${p.rank===1?'w1':''}">
-            <td>${ORD(p.rank)}</td><td>#${p.playerId}${responseHTML(p)}</td><td>${esc(p.device)}</td>
+            <td>${ORD(p.rank)}</td><td>#${p.playerId}${responseHTML(p, s.id)}</td><td>${esc(p.device)}</td>
             <td>${fmtTime(p.pressedAt)}</td><td>${p.pressedAt - s.startedAt}ms</td>
           </tr>`).join('')}
         </table>` : '<div style="color:#475569;font-size:13px;margin-top:8px">No presses.</div>'}
-      </div>`).join('');
+      </div>`).join(''));
+    mountMedia();
   }
 
   window.__spot = spot;

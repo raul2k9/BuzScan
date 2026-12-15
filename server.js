@@ -14,7 +14,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 6 * 1024 * 1024 });
-const responseFeatures = { name: false, selfie: false, audio: false, video: false };
+const responseFeatures = { name: false, audio: false, video: false, resubmit: false };
 const media = new Map();
 let mediaBytes = 0;
 const mediaLimit = 64 * 1024 * 1024;
@@ -53,6 +53,19 @@ function parseDevice(ua = '') {
   return 'Unknown device';
 }
 
+function notifyAnswer(session) {
+  for (const press of session.presses) {
+    const player = players.get(press.playerId);
+    if (!player) continue;
+    io.to(player.socketId).emit('answer:turn', {
+      sessionId: session.id, rank: press.rank,
+      canAnswer: !session.resolved && press.rank === (session.answerRank || 1),
+      status: press.answerStatus || 'waiting', revision: press.revision || 0,
+      name: press.response?.name || '',
+    });
+  }
+}
+
 function adminState() {
   const presses = current
     ? current.presses.map(p => ({
@@ -61,6 +74,8 @@ function adminState() {
         pressedAt: p.pressedAt,
         rank: p.rank,
         response: p.response,
+        answerStatus: p.answerStatus,
+        revision: p.revision,
       }))
     : [];
   const waiting = [...players.values()]
@@ -73,6 +88,8 @@ function adminState() {
     armed,
     sessionActive: !!current,
     sessionId: current?.id || null,
+    answerRank: current?.answerRank || 1,
+    resolved: !!current?.resolved,
     torchEnabled,
     winnerId: presses.find(p => p.rank === 1)?.playerId ?? null,
     players: presses,           // ranked list for live leaderboard
@@ -82,6 +99,8 @@ function adminState() {
       id: s.id,
       startedAt: s.startedAt,
       endedAt: s.endedAt,
+      answerRank: s.answerRank || 1,
+      resolved: !!s.resolved,
       presses: s.presses,
     })),
   };
@@ -157,6 +176,7 @@ io.on('connection', (socket) => {
     };
     current.presses.push(press);
     io.emit('player:ranked', { playerId: id, rank: press.rank, sessionId: current.id });
+    notifyAnswer(current);
     broadcastAdminState();
   });
 
@@ -172,25 +192,56 @@ io.on('connection', (socket) => {
     const { sessionId, kind } = data;
     const session = current?.id === sessionId ? current : pastSessions.find(s => s.id === sessionId);
     const press = session?.presses.find(p => p.playerId === socket.data.playerId);
-    if (!press || !responseFeatures[kind]) return reply({ error: 'This response option is disabled or no buzz was recorded.' });
+    if (!press || !['name', 'audio', 'video'].includes(kind) || !responseFeatures[kind]) return reply({ error: 'This response option is disabled or no buzz was recorded.' });
+    if (session.resolved || press.rank !== (session.answerRank || 1)) return reply({ error: 'It is not your turn to answer.' });
+    if (data.revision !== (press.revision || 0)) return reply({ error: 'Answer request changed. Please record again.' });
+    if (press.answerStatus === 'submitted') return reply({ error: 'Answer already submitted. Request a resubmission first.' });
     press.response ||= {};
     if (kind !== 'name' && responseFeatures.name && !press.response.name) return reply({ error: 'Save your name before sending media.' });
     if (kind === 'name') {
       if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 60) return reply({ error: 'Enter a name (1–60 characters).' });
       press.response.name = data.text.trim();
     } else {
-      const types = { selfie: ['image/jpeg', 'image/png'], audio: ['audio/webm', 'audio/mp4', 'audio/ogg'], video: ['video/webm', 'video/mp4'] };
+      const types = { audio: ['audio/webm', 'audio/mp4', 'audio/ogg'], video: ['video/webm', 'video/mp4'] };
       const mime = String(data.mime || '').split(';')[0];
       if (!types[kind]?.includes(mime) || !Buffer.isBuffer(data.bytes) || !data.bytes.length || data.bytes.length > 5 * 1024 * 1024) return reply({ error: 'Unsupported media or file exceeds 5 MB.' });
       const key = `${sessionId}:${press.playerId}:${kind}`;
-      const old = media.get(key)?.bytes.length || 0;
+      const otherKind = kind === 'audio' ? 'video' : 'audio';
+      const otherKey = `${sessionId}:${press.playerId}:${otherKind}`;
+      const old = (media.get(key)?.bytes.length || 0) + (media.get(otherKey)?.bytes.length || 0);
       if (mediaBytes - old + data.bytes.length > mediaLimit) return reply({ error: 'Temporary storage full. Ask the host to download recordings and reset.' });
       mediaBytes += data.bytes.length - old;
+      media.delete(otherKey);
+      delete press.response[otherKind];
       media.set(key, { bytes: data.bytes, mime });
-      press.response[kind] = { key, mime, size: data.bytes.length };
+      press.response[kind] = { key, mime, size: data.bytes.length, version: Date.now() };
+      press.answerStatus = 'submitted';
     }
     reply({ ok: true });
+    notifyAnswer(session);
     broadcastAdminState();
+  });
+
+  socket.on('answer:review', (data = {}, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const session = current?.id === data.sessionId ? current : pastSessions.find(s => s.id === data.sessionId);
+    const press = session?.presses.find(p => p.rank === (session.answerRank || 1));
+    if (!press || session.resolved) return reply({ error: 'No participant is awaiting review.' });
+    const selfRetry = data.action === 'resubmit' && responseFeatures.resubmit && socket.data.playerId === press.playerId && press.answerStatus === 'submitted';
+    if (!socket.data.admin && !selfRetry) return reply({ error: 'Not authorized.' });
+    if (data.playerId !== press.playerId || data.revision !== (press.revision || 0)) return reply({ error: 'Answer changed. Refresh and retry.' });
+    if (data.action === 'wrong' || data.action === 'correct') {
+      if (press.answerStatus !== 'submitted') return reply({ error: 'Wait for an answer before marking it.' });
+      press.answerStatus = data.action;
+      if (data.action === 'wrong') session.answerRank = press.rank + 1;
+      else session.resolved = true;
+    } else if (data.action === 'resubmit') {
+      press.answerStatus = 'retry';
+      press.revision = (press.revision || 0) + 1;
+    } else return reply({ error: 'Unknown review action.' });
+    notifyAnswer(session);
+    broadcastAdminState();
+    reply({ ok: true });
   });
 
   socket.on('admin:media', (key, cb) => {
