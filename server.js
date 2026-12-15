@@ -13,7 +13,11 @@ app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'adm
 app.use(express.static(path.join(__dirname, 'public')));
 
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, { maxHttpBufferSize: 6 * 1024 * 1024 });
+const responseFeatures = { name: false, selfie: false, audio: false, video: false };
+const media = new Map();
+let mediaBytes = 0;
+const mediaLimit = 64 * 1024 * 1024;
 
 // ---------- state ----------
 const players = new Map(); // id -> {id, device, socketId, joinedAt}
@@ -56,6 +60,7 @@ function adminState() {
         device: p.device,
         pressedAt: p.pressedAt,
         rank: p.rank,
+        response: p.response,
       }))
     : [];
   const waiting = [...players.values()]
@@ -63,6 +68,8 @@ function adminState() {
     .map(pl => ({ playerId: pl.id, device: pl.device, joinedAt: pl.joinedAt }));
 
   return {
+    responseFeatures,
+    mediaBytes,
     armed,
     sessionActive: !!current,
     sessionId: current?.id || null,
@@ -126,6 +133,8 @@ io.on('connection', (socket) => {
     socket.data.playerId = id;
     socket.emit('player:joined', {
       playerId: id,
+      responseFeatures,
+      torchEnabled,
       settings: { ...settings },
       armed,
       sessionActive: !!current,
@@ -149,6 +158,44 @@ io.on('connection', (socket) => {
     current.presses.push(press);
     io.emit('player:ranked', { playerId: id, rank: press.rank, sessionId: current.id });
     broadcastAdminState();
+  });
+
+  socket.on('admin:responseFeatures', (value = {}) => {
+    if (!socket.data.admin) return;
+    for (const key of Object.keys(responseFeatures)) responseFeatures[key] = value[key] === true;
+    io.emit('response:features', responseFeatures);
+    broadcastAdminState();
+  });
+
+  socket.on('player:response', (data = {}, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const { sessionId, kind } = data;
+    const session = current?.id === sessionId ? current : pastSessions.find(s => s.id === sessionId);
+    const press = session?.presses.find(p => p.playerId === socket.data.playerId);
+    if (!press || !responseFeatures[kind]) return reply({ error: 'This response option is disabled or no buzz was recorded.' });
+    press.response ||= {};
+    if (kind === 'name') {
+      if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 60) return reply({ error: 'Enter a name (1–60 characters).' });
+      press.response.name = data.text.trim();
+    } else {
+      const types = { selfie: ['image/jpeg', 'image/png'], audio: ['audio/webm', 'audio/mp4', 'audio/ogg'], video: ['video/webm', 'video/mp4'] };
+      const mime = String(data.mime || '').split(';')[0];
+      if (!types[kind]?.includes(mime) || !Buffer.isBuffer(data.bytes) || !data.bytes.length || data.bytes.length > 5 * 1024 * 1024) return reply({ error: 'Unsupported media or file exceeds 5 MB.' });
+      const key = `${sessionId}:${press.playerId}:${kind}`;
+      const old = media.get(key)?.bytes.length || 0;
+      if (mediaBytes - old + data.bytes.length > mediaLimit) return reply({ error: 'Temporary storage full. Ask the host to download recordings and reset.' });
+      mediaBytes += data.bytes.length - old;
+      media.set(key, { bytes: data.bytes, mime });
+      press.response[kind] = { key, mime, size: data.bytes.length };
+    }
+    reply({ ok: true });
+    broadcastAdminState();
+  });
+
+  socket.on('admin:media', (key, cb) => {
+    if (!socket.data.admin || typeof cb !== 'function') return;
+    const item = media.get(key);
+    cb(item || { error: 'Recording no longer available.' });
   });
 
   socket.on('admin:settings', (s) => {
@@ -223,6 +270,8 @@ io.on('connection', (socket) => {
   socket.on('admin:reset', () => {
     if (!socket.data.admin) return;
     players.clear();
+    media.clear();
+    mediaBytes = 0;
     pastSessions = [];
     nextSessionId = 1;
     if (current) { current.endedAt = Date.now(); }

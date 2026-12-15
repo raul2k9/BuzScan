@@ -160,6 +160,14 @@
       </div>
 
       <div class="card" style="margin-top:18px">
+        <h2>Post-buzz Responses</h2>
+        <div id="featureControls">
+          <label><input type="checkbox" data-feature="name"> Allow name entry</label><br>
+          <label><input type="checkbox" data-feature="selfie"> Allow selfie</label><br>
+          <label><input type="checkbox" data-feature="audio"> Allow push-to-talk answer</label><br>
+          <label><input type="checkbox" data-feature="video"> Allow video answer</label>
+        </div>
+        <p style="font-size:12px;color:#94a3b8;margin:12px 0">Applies live to every phone after buzzing. Media: 30s / 5 MB each. Temporary storage: <span id="storageUsage">0</span> / 64 MB. Download before reset, restart or deployment.</p>
         <h2>Feedback Controls</h2>
         <div class="ctrl">
           <label>Vibration type</label>
@@ -212,6 +220,9 @@
 </div>
 <footer>Designed &amp; Developed by ET Lab 1 CSR(A) in Dec 2026</footer>
 
+<dialog id="mediaDialog" style="margin:auto;padding:24px;background:#0f172a;color:white;border:1px solid #64748b;border-radius:16px;max-width:90vw">
+  <button id="closeMedia">Close</button><div id="mediaContent"></div><a id="downloadMedia" style="color:#fbbf24">Download recording</a>
+</dialog>
 <div id="loginOverlay">
   <div id="loginBox">
     <h2>⚡ StrikeOne eBuzzer</h2>
@@ -302,6 +313,42 @@
     } catch(e) {}
   };
 
+  document.querySelectorAll('[data-feature]').forEach(input => input.onchange = () => {
+    const value = {};
+    document.querySelectorAll('[data-feature]').forEach(el => { value[el.dataset.feature] = el.checked; });
+    socket.emit('admin:responseFeatures', value);
+  });
+  function responseHTML(p) {
+    const response = p.response || {};
+    return `<div>${response.name ? `<strong>${esc(response.name)}</strong><br>` : ''}${['selfie', 'audio', 'video'].filter(k => response[k]).map(k => `<button class="copyBtn" data-media="${esc(response[k].key)}" data-kind="${k}">View ${k} / Download</button>`).join('')}</div>`;
+  }
+  let mediaUrl = null;
+  function closeMedia() {
+    $('mediaContent').replaceChildren();
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = null;
+  }
+  $('closeMedia').onclick = () => $('mediaDialog').close();
+  $('mediaDialog').onclose = closeMedia;
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-media]');
+    if (!button) return;
+    socket.timeout(20000).emit('admin:media', button.dataset.media, (error, result) => {
+      if (error || result.error) return alert('Recording unavailable. It may have been cleared by a restart.');
+      closeMedia();
+      mediaUrl = URL.createObjectURL(new Blob([result.bytes], { type:result.mime }));
+      const kind = button.dataset.kind;
+      const element = document.createElement(kind === 'selfie' ? 'img' : kind);
+      element.src = mediaUrl; element.style.maxWidth = '75vw'; element.style.maxHeight = '65vh';
+      if (kind !== 'selfie') { element.controls = true; element.preload = 'metadata'; }
+      else element.alt = 'Participant selfie';
+      $('mediaContent').append(element);
+      $('downloadMedia').href = mediaUrl;
+      $('downloadMedia').download = button.dataset.media.replaceAll(':', '-') + '.' + result.mime.split('/')[1];
+      if (!$('mediaDialog').open) $('mediaDialog').showModal();
+    });
+  });
+
   // ---- session + arm + torch + reset ----
   $('sessBtn').onclick = () => {
     if (state?.sessionActive) { socket.emit('admin:sessionEnd'); }
@@ -338,6 +385,8 @@
   function render() {
     if (!state) return;
     renderControls();
+    document.querySelectorAll('[data-feature]').forEach(el => { el.checked = !!state.responseFeatures?.[el.dataset.feature]; });
+    $('storageUsage').textContent = ((state.mediaBytes || 0) / 1024 / 1024).toFixed(1);
     const w = state.players.find(p => p.rank === 1);
     const wb = $('winnerBanner');
     if (w) { wb.style.display = 'block'; $('winnerTxt').textContent = `🏆 Player #${w.playerId} (${esc(w.device)}) is WINNING — buzzed ${fmtTime(w.pressedAt)}`; $('spotLiveBtn').className = 'spotBtn' + (spotSession === state.sessionId ? ' on' : ''); }
@@ -352,6 +401,7 @@
         <div class="ranknum">Player #${p.playerId}</div>
         <div class="name">${esc(p.device)}</div>
         <div class="meta">⏱ ${fmtTime(p.pressedAt)}</div>
+        ${responseHTML(p)}
       </div>`));
     state.waiting.forEach(p => rows.push(`
       <div class="tile waiting">
@@ -376,7 +426,7 @@
         ${s.presses.length ? `<table>
           <tr><th>Rank</th><th>Player</th><th>Device</th><th>Time</th><th>Δ ms</th></tr>
           ${s.presses.map(p => `<tr class="${p.rank===1?'w1':''}">
-            <td>${ORD(p.rank)}</td><td>#${p.playerId}</td><td>${esc(p.device)}</td>
+            <td>${ORD(p.rank)}</td><td>#${p.playerId}${responseHTML(p)}</td><td>${esc(p.device)}</td>
             <td>${fmtTime(p.pressedAt)}</td><td>${p.pressedAt - s.startedAt}ms</td>
           </tr>`).join('')}
         </table>` : '<div style="color:#475569;font-size:13px;margin-top:8px">No presses.</div>'}
