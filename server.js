@@ -27,6 +27,7 @@ let armed = false;          // buzzer can accept presses only when armed AND a s
 let current = null;         // {id, startedAt, presses:[{playerId, device, pressedAt, rank}]}
 let pastSessions = [];      // completed sessions
 let nextSessionId = 1;
+let spotlightSessionId = null;
 
 const DEFAULT_SETTINGS = {
   vibrationType: 'pulse',
@@ -53,12 +54,23 @@ function parseDevice(ua = '') {
   return 'Unknown device';
 }
 
+function winnerOf(session) {
+  return session?.presses.find(p => p.answerStatus === 'correct');
+}
+
+function recalculateAnswer(session) {
+  const winner = winnerOf(session);
+  session.resolved = !!winner;
+  session.answerRank = winner?.rank || session.presses.find(p => !['wrong', 'superseded'].includes(p.answerStatus))?.rank || session.presses.length + 1;
+}
+
 function notifyAnswer(session) {
   for (const press of session.presses) {
     const player = players.get(press.playerId);
     if (!player) continue;
     io.to(player.socketId).emit('answer:turn', {
       sessionId: session.id, rank: press.rank,
+      winnerId: winnerOf(session)?.playerId ?? null,
       canAnswer: !session.resolved && press.rank === (session.answerRank || 1),
       status: press.answerStatus || 'waiting', revision: press.revision || 0,
       name: press.response?.name || '',
@@ -91,7 +103,8 @@ function adminState() {
     answerRank: current?.answerRank || 1,
     resolved: !!current?.resolved,
     torchEnabled,
-    winnerId: presses.find(p => p.rank === 1)?.playerId ?? null,
+    winnerId: winnerOf(current)?.playerId ?? null,
+    spotlightSessionId,
     players: presses,           // ranked list for live leaderboard
     waiting,                    // joined but not yet pressed
     settings: { ...settings },
@@ -101,6 +114,7 @@ function adminState() {
       endedAt: s.endedAt,
       answerRank: s.answerRank || 1,
       resolved: !!s.resolved,
+      winnerId: winnerOf(s)?.playerId ?? null,
       presses: s.presses,
     })),
   };
@@ -225,21 +239,37 @@ io.on('connection', (socket) => {
   socket.on('answer:review', (data = {}, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const session = current?.id === data.sessionId ? current : pastSessions.find(s => s.id === data.sessionId);
-    const press = session?.presses.find(p => p.rank === (session.answerRank || 1));
-    if (!press || session.resolved) return reply({ error: 'No participant is awaiting review.' });
-    const selfRetry = data.action === 'resubmit' && responseFeatures.resubmit && socket.data.playerId === press.playerId && press.answerStatus === 'submitted';
+    const press = session?.presses.find(p => p.playerId === data.playerId);
+    if (!press) return reply({ error: 'Participant or session not found.' });
+    const active = !session.resolved && press.rank === (session.answerRank || 1);
+    const selfRetry = data.action === 'resubmit' && active && responseFeatures.resubmit && socket.data.playerId === press.playerId && press.answerStatus === 'submitted';
     if (!socket.data.admin && !selfRetry) return reply({ error: 'Not authorized.' });
-    if (data.playerId !== press.playerId || data.revision !== (press.revision || 0)) return reply({ error: 'Answer changed. Refresh and retry.' });
+    if (data.revision !== (press.revision || 0)) return reply({ error: 'Answer changed. Refresh and retry.' });
+    const previousActive = session.resolved ? null : session.presses.find(p => p.rank === (session.answerRank || 1));
     if (data.action === 'wrong' || data.action === 'correct') {
-      if (press.answerStatus !== 'submitted') return reply({ error: 'Wait for an answer before marking it.' });
+      if (!active && !['submitted', 'correct', 'wrong', 'superseded'].includes(press.answerStatus)) return reply({ error: 'This participant has not had an answering turn yet.' });
+      if (data.action === 'correct') {
+        for (const other of session.presses) {
+          if (other !== press && other.answerStatus === 'correct') {
+            other.answerStatus = 'superseded';
+            other.revision = (other.revision || 0) + 1;
+          }
+        }
+      }
       press.answerStatus = data.action;
-      if (data.action === 'wrong') session.answerRank = press.rank + 1;
-      else session.resolved = true;
     } else if (data.action === 'resubmit') {
+      if (!active && press.answerStatus !== 'correct') return reply({ error: 'Only the current answering participant or winner can resubmit.' });
       press.answerStatus = 'retry';
-      press.revision = (press.revision || 0) + 1;
     } else return reply({ error: 'Unknown review action.' });
+    press.revision = (press.revision || 0) + 1;
+    recalculateAnswer(session);
+    if (previousActive && previousActive !== press && (session.resolved || previousActive.rank !== session.answerRank)) previousActive.revision = (previousActive.revision || 0) + 1;
     notifyAnswer(session);
+    if (spotlightSessionId === session.id) {
+      const winner = winnerOf(session);
+      if (winner) io.emit('spotlight', { sessionId: session.id, winnerPlayerId: winner.playerId, rank: winner.rank });
+      else { spotlightSessionId = null; io.emit('spotlight:off'); }
+    }
     broadcastAdminState();
     reply({ ok: true });
   });
@@ -269,6 +299,8 @@ io.on('connection', (socket) => {
     if (armed && !current) {
       // arming with no live session starts one automatically
       current = { id: nextSessionId++, startedAt: Date.now(), presses: [] };
+      spotlightSessionId = null;
+      io.emit('spotlight:off');
       io.emit('session:start', { sessionId: current.id });
     }
     io.emit('arm:update', { armed });
@@ -279,6 +311,8 @@ io.on('connection', (socket) => {
     if (!socket.data.admin) return;
     if (current) { current.endedAt = Date.now(); pastSessions.push(current); }
     current = { id: nextSessionId++, startedAt: Date.now(), presses: [] };
+    spotlightSessionId = null;
+    io.emit('spotlight:off');
     io.emit('session:start', { sessionId: current.id });
     broadcastAdminState();
   });
@@ -300,14 +334,16 @@ io.on('connection', (socket) => {
     const sess = sessionId === current?.id
       ? current
       : pastSessions.find(s => s.id === sessionId);
-    const winner = sess?.presses.find(p => p.rank === 1);
+    const winner = winnerOf(sess);
     if (!winner) return;
-    io.emit('spotlight', { sessionId: sess.id, winnerPlayerId: winner.playerId });
+    spotlightSessionId = sess.id;
+    io.emit('spotlight', { sessionId: sess.id, winnerPlayerId: winner.playerId, rank: winner.rank });
     broadcastAdminState();
   });
 
   socket.on('admin:spotlightOff', () => {
     if (!socket.data.admin) return;
+    spotlightSessionId = null;
     io.emit('spotlight:off');
     broadcastAdminState();
   });
@@ -329,6 +365,7 @@ io.on('connection', (socket) => {
     if (current) { current.endedAt = Date.now(); }
     current = null;
     armed = false;
+    spotlightSessionId = null;
     io.emit('game:reset');
     broadcastAdminState();
   });

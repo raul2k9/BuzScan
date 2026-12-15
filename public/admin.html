@@ -208,7 +208,7 @@
 
     <div>
       <div class="card">
-        <h2>Leaderboard — live order of presses</h2>
+        <h2>Buzzer order — the correct answer wins</h2>
         <div class="tiles" id="tiles"><div class="empty">No players yet — share the QR code!</div></div>
       </div>
       <div class="card" style="margin-top:18px">
@@ -321,10 +321,13 @@
     const session = state.sessionId === sessionId ? state : state.sessions.find(s => s.id === sessionId);
     const active = !session?.resolved && p.rank === (session?.answerRank || 1);
     const review = action => `data-review="${action}" data-session="${sessionId}" data-player="${p.playerId}" data-revision="${p.revision || 0}"`;
+    const editable = active || ['submitted', 'correct', 'wrong', 'superseded'].includes(p.answerStatus);
+    const statusLabel = p.answerStatus === 'correct' ? 'WINNER — correct answer' : p.answerStatus === 'superseded' ? 'Previous correct marking replaced' : p.answerStatus;
     return `<div class="answerReview">${response.name ? `<strong>${esc(response.name)}</strong><br>` : ''}
-      <p>${esc(p.answerStatus || (active ? 'Your current answering participant' : 'Waiting for turn'))}</p>
+      <p>${esc(statusLabel || (active ? 'Current answering participant — not yet a winner' : 'Waiting for turn'))}</p>
       ${['audio', 'video'].filter(k => response[k]).map(k => `<div class="inlineMedia" data-media="${esc(response[k].key)}" data-version="${response[k].version}" data-kind="${k}">Loading ${k} preview…</div>`).join('')}
-      ${active ? `${p.answerStatus === 'submitted' ? `<button class="copyBtn" ${review('correct')}>Mark correct</button><button class="copyBtn" ${review('wrong')}>Mark wrong → next participant</button>` : ''}<button class="copyBtn" ${review('resubmit')}>Request resubmission</button>` : ''}
+      ${editable ? `<button class="copyBtn" ${review('correct')} ${p.answerStatus === 'correct' ? 'disabled' : ''}>${p.answerStatus ? 'Change marking to CORRECT' : 'Mark CORRECT'}</button><button class="copyBtn" ${review('wrong')} ${p.answerStatus === 'wrong' ? 'disabled' : ''}>${p.answerStatus ? 'Change marking to WRONG' : 'Mark WRONG → next'}</button>` : ''}
+      ${active || p.answerStatus === 'correct' ? `<button class="copyBtn" ${review('resubmit')}>Request resubmission</button>` : ''}
     </div>`;
   }
   function replaceContent(container, html) {
@@ -418,9 +421,8 @@
   // ---- spotlight ----
   let spotSession = null;
   function spot(sessionId) {
-    if (spotSession === sessionId) { socket.emit('admin:spotlightOff'); spotSession = null; }
-    else { socket.emit('admin:spotlight', { sessionId }); spotSession = sessionId; }
-    render();
+    if (state.spotlightSessionId === sessionId) socket.emit('admin:spotlightOff');
+    else socket.emit('admin:spotlight', { sessionId });
   }
   $('spotLiveBtn').onclick = () => spot(state.sessionId);
 
@@ -442,18 +444,19 @@
   function render() {
     if (!state) return;
     renderControls();
+    spotSession = state.spotlightSessionId;
     document.querySelectorAll('[data-feature]').forEach(el => { el.checked = !!state.responseFeatures?.[el.dataset.feature]; });
     $('storageUsage').textContent = ((state.mediaBytes || 0) / 1024 / 1024).toFixed(1);
-    const w = state.players.find(p => p.rank === 1);
+    const w = state.players.find(p => p.playerId === state.winnerId);
     const wb = $('winnerBanner');
-    if (w) { wb.style.display = 'block'; $('winnerTxt').textContent = `🏆 Player #${w.playerId} (${esc(w.device)}) is WINNING — buzzed ${fmtTime(w.pressedAt)}`; $('spotLiveBtn').className = 'spotBtn' + (spotSession === state.sessionId ? ' on' : ''); }
+    if (w) { wb.style.display = 'block'; $('winnerTxt').textContent = `Winner: ${w.response?.name || 'Player #' + w.playerId} — correct answer (buzzed ${ORD(w.rank)})`; $('spotLiveBtn').className = 'spotBtn' + (spotSession === state.sessionId ? ' on' : ''); $('spotLiveBtn').textContent = spotSession === state.sessionId ? 'CLEAR SPOTLIGHT' : 'SPOT WINNER'; }
     else wb.style.display = 'none';
 
     const tiles = $('tiles');
     const rows = [];
     state.players.forEach(p => rows.push(`
-      <div class="tile ${p.rank===1?'rank1':''}">
-        <span class="badge pressed">BUZZED</span>
+      <div class="tile ${p.playerId === state.winnerId ? 'rank1' : ''}">
+        <span class="badge pressed">${p.playerId === state.winnerId ? 'WINNER' : 'BUZZED'}</span>
         <div class="pos">${ORD(p.rank)}</div>
         <div class="ranknum">Player #${p.playerId}</div>
         <div class="name">${esc(p.device)}</div>
@@ -477,12 +480,12 @@
       <div class="sessRow">
         <div class="head">
           <span>Session #${s.id}</span>
-          ${s.presses.find(p=>p.rank===1) ? `<button class="spotBtn ${spotSession===s.id?'on':''}" onclick="window.__spot(${s.id})">✨ SPOT WINNER</button>` : ''}
+          ${s.winnerId != null ? `<button class="spotBtn ${spotSession===s.id?'on':''}" onclick="window.__spot(${s.id})">${spotSession===s.id ? 'CLEAR SPOTLIGHT' : 'SPOT WINNER'}</button>` : '<span>No correct-answer winner yet</span>'}
           <small>${fmtDate(s.startedAt)} ${fmtTime(s.startedAt)} → ${fmtTime(s.endedAt)} · ${s.presses.length} press${s.presses.length===1?'':'es'}</small>
         </div>
         ${s.presses.length ? `<table>
           <tr><th>Rank</th><th>Player</th><th>Device</th><th>Time</th><th>Δ ms</th></tr>
-          ${s.presses.map(p => `<tr class="${p.rank===1?'w1':''}">
+          ${s.presses.map(p => `<tr class="${p.playerId === s.winnerId ? 'w1' : ''}">
             <td>${ORD(p.rank)}</td><td>#${p.playerId}${responseHTML(p, s.id)}</td><td>${esc(p.device)}</td>
             <td>${fmtTime(p.pressedAt)}</td><td>${p.pressedAt - s.startedAt}ms</td>
           </tr>`).join('')}
