@@ -1,0 +1,57 @@
+.control-tabs { display:flex; gap:10px; margin:0 0 24px; flex-wrap:wrap; }
+.control-tabs button { padding:13px 20px; border:1px solid #3b3b65; background:#111126; color:#bdbddd; border-radius:12px; font:700 14px system-ui; cursor:pointer; }
+.control-tabs button[aria-selected=true] { color:white; background:linear-gradient(110deg,#6932d4,#bd246a); border-color:#b48aff; }
+.flash-console { --f-accent:#b9ff61; color:#e8e8ff; }
+.flash-hero { padding:30px; border-radius:22px; background:radial-gradient(ellipse at 90% 0%,#5b1a75,transparent 65%),linear-gradient(130deg,#111631,#1a1030); border:1px solid #5b3976; margin-bottom:20px; }
+.flash-hero h2 { font-size:clamp(26px,4vw,44px); letter-spacing:-1.5px; margin:8px 0; color:white; }
+.flash-hero p { color:#c8bfdd; max-width:700px; line-height:1.6; }
+.show-eyebrow { font-size:11px; letter-spacing:3px; font-weight:800; color:#c5ff79; }
+.flash-layout { display:grid; grid-template-columns:280px 1fr; gap:20px; align-items:start; }
+.flash-box { padding:22px; border:1px solid #35334e; border-radius:18px; background:#111122; margin-bottom:18px; }
+.flash-box h3 { font-size:15px; margin-bottom:14px; color:white; }
+.flash-box p,.flash-box small { font-size:12px; color:#aaa9c1; line-height:1.5; }
+.flash-box label { display:block; margin:14px 0 5px; font-size:13px; color:#d6d4eb; }
+.flash-box input:not([type=checkbox]),.flash-box textarea,.flash-box select { width:100%; padding:11px; border:1px solid #454160; border-radius:9px; background:#090915; color:white; font:inherit; }
+.flash-box input[type=range] { padding:8px 0; accent-color:#b9ff61; }
+.flash-box textarea { resize:vertical; }
+.flash-console button,.audience-controls button,.consent-card button { border-radius:10px; padding:12px 14px; border:1px solid #49415f; background:#211a35; color:white; cursor:pointer; font:700 13px system-ui; }
+.flash-console button:focus-visible,.flash-audience button:focus-visible { outline:3px solid #b9ff61; outline-offset:3px; }
+.flash-console .flash-primary,.consent-card .flash-primary { background:#b9ff61; border-color:#b9ff61; color:#112000; }
+.flash-console .flash-danger { background:#e53053; border-color:#ff647f; color:white; font-weight:900; }
+.flash-console button:disabled { opacity:.5; cursor:wait; }
+.flash-actions { display:flex; flex-wrap:wrap; gap:10px; margin:14px 0; }
+.flash-actions button { flex:1; min-width:120px; }
+.flash-presets { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.flash-presets button { min-height:55px; }
+.flash-fields { display:grid; grid-template-columns:1fr 1fr; gap:0 18px; }
+.flash-qr { width:100%; background:white; border-radius:12px; padding:10px; }
+.flash-url { display:block; overflow-wrap:anywhere; margin:10px 0; color:#c5ff79; font-size:12px; }
+.flash-metrics { display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; }
+.flash-metrics span { background:#ffffff0a; border:1px solid #ffffff1a; padding:10px 14px; border-radius:12px; color:#dcd3f2; }
+.flash-metrics strong { color:#b9ff61; font-size:20px; margin-right:5px; }
+.phone-preview { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; margin:16px 0; }
+.phone-preview div { aspect-ratio:9/16; border:3px solid #4d4668; border-radius:12px; display:grid; place-items:center; font-weight:900; font-size:12px; color:white; text-shadow:0 1px 5px black; overflow:hidden; }
+#flashHostStatus { color:#c5ff79; min-height:24px; margin-top:12px; white-space:pre-wrap; }
+.flash-audience { margin:0; min-height:100dvh; overflow:hidden; background:#050512; color:white; font-family:system-ui,-apple-system,sans-serif; }
+.flash-audience [hidden] { display:none !important; }
+#lightWash { position:fixed; inset:0; opacity:0; pointer-events:none; }
+#fireworks { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; }
+.audience-top { position:fixed; top:0; left:0; right:0; padding:calc(18px + env(safe-area-inset-top)) 20px 18px; display:flex; justify-content:space-between; gap:12px; align-items:center; z-index:3; font-size:11px; letter-spacing:1px; }
+.flash-logo { font-weight:900; }.flash-logo span { color:#b9ff61; }
+#flashConnection { padding:7px 10px; border:1px solid #ffffff50; border-radius:20px; backdrop-filter:blur(10px); }
+.audience-stage { position:relative; z-index:2; min-height:100dvh; display:flex; box-sizing:border-box; padding:100px 24px 150px; align-items:center; justify-content:center; flex-direction:column; text-align:center; text-shadow:0 3px 24px #0009; }
+.audience-stage h1 { font-size:clamp(34px,10vw,100px); line-height:1; font-weight:950; letter-spacing:-2px; margin:18px 0; overflow-wrap:anywhere; white-space:pre-wrap; max-width:100%; }
+#showSubtitle { font-size:clamp(14px,3vw,22px); max-width:640px; white-space:pre-wrap; }
+#showStatus { font-size:11px; color:#ffffffc0; margin-top:22px; }
+.countdown-number { font-size:clamp(60px,20vw,170px); line-height:1.1; font-weight:950; font-variant-numeric:tabular-nums; letter-spacing:-4px; }
+.countdown-number.long { font-size:clamp(28px,9vw,72px); letter-spacing:-1px; }
+.audience-controls { position:fixed; bottom:0; left:0; right:0; display:flex; flex-wrap:wrap; justify-content:center; gap:7px; padding:16px 12px calc(16px + env(safe-area-inset-bottom)); background:linear-gradient(transparent,#050512e8); z-index:4; }
+.audience-controls button { padding:10px; background:#090919be; backdrop-filter:blur(12px); font-size:11px; }
+.show-consent { position:fixed; inset:0; padding:24px; box-sizing:border-box; z-index:10; background:radial-gradient(ellipse at 80% 10%,#3c155c,transparent 60%),#050512; display:flex; align-items:center; justify-content:center; overflow:auto; }
+.consent-card { width:min(100%,480px); margin:auto; }
+.consent-card h2 { font-size:clamp(32px,9vw,58px); line-height:1.05; letter-spacing:-2px; margin:18px 0; }
+.consent-card p { color:#bbb2cc; font-size:13px; line-height:1.6; }
+.consent-card label { display:block; font-size:13px; line-height:1.5; margin:17px 0; }
+.consent-card button { display:block; width:100%; margin-top:10px; padding:16px; }
+.consent-card .consent-note { font-size:11px; }
+@media(max-width:800px) { .flash-layout { grid-template-columns:1fr; } .flash-fields { grid-template-columns:1fr; } .flash-presets { grid-template-columns:1fr 1fr; } .flash-qr { max-width:240px; } }

@@ -4,7 +4,8 @@
   "description": "QR-code buzzer race — first phone to press wins",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test flash-controller.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",

@@ -6,6 +6,9 @@
 <title>StrikeOne eBuzzer — Admin</title>
 <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
 <script src="/player-text.js"></script>
+<link rel="stylesheet" href="/flash.css">
+<script src="/flash-engine.js"></script>
+<script src="/flash-host.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   body {
@@ -149,6 +152,11 @@
     <div class="live"><span class="dot"></span><span id="liveTxt">connecting…</span></div>
   </header>
 
+  <nav class="control-tabs" role="tablist" aria-label="StrikeOne controllers">
+    <button id="buzzerTab" type="button" role="tab" aria-selected="true" aria-controls="buzzerPanel">StrikeOne eBuzzer</button>
+    <button id="flashTab" type="button" role="tab" aria-selected="false" aria-controls="flashPanel" tabindex="-1">StrikeOne Flash Controller</button>
+  </nav>
+  <section id="buzzerPanel" role="tabpanel" aria-labelledby="buzzerTab">
   <div class="winnerBanner" id="winnerBanner"><span id="winnerTxt"></span><span id="nextWinnerControl"></span> <button class="spotBtn" id="spotLiveBtn" style="margin-left:12px">✨ SPOT WINNER</button></div>
 
   <div class="grid">
@@ -247,6 +255,8 @@
       </section>
     </div>
   </div>
+  </section>
+  <section id="flashPanel" role="tabpanel" aria-labelledby="flashTab" hidden></section>
 </div>
 <footer>Designed &amp; Developed by ET Lab 1 CSR(A) in Dec 2026</footer>
 
@@ -265,17 +275,23 @@
 (() => {
   const $ = id => document.getElementById(id);
   const socket = io();
+  StrikeFlashHost(socket);
   let state = null, inited = false;
 
   socket.on('admin:error', m => { $('loginErr').textContent = m; });
   socket.on('admin:authed', s => { state = s; init(); render(); });
   socket.on('state:update', s => { state = s; init(); render(); });
-  socket.on('connect', () => $('liveTxt').textContent = 'live');
+  socket.on('connect', () => {
+    $('liveTxt').textContent = 'live';
+    try {
+      const credentials = JSON.parse(localStorage.getItem('buzscan_creds') || 'null');
+      if (credentials) tryAuth(credentials.user, credentials.pass);
+    } catch (error) {}
+  });
   socket.on('disconnect', () => $('liveTxt').textContent = 'reconnecting…');
 
   // ---- auth ----
   const overlay = $('loginOverlay');
-  const saved = JSON.parse(localStorage.getItem('buzscan_creds') || 'null');
   function tryAuth(user, pass) {
     socket.emit('admin:auth', { user, pass }, (res) => {
       if (res?.ok) {
@@ -301,8 +317,6 @@
     $('copyBtn').onclick = () => navigator.clipboard?.writeText(url);
     loadSettingsUI(state.settings);
   }
-
-  if (saved) tryAuth(saved.user, saved.pass);
 
   // ---- settings UI ----
   const vibType = $('vibType'), vibMs = $('vibMs'), vibRep = $('vibRep'), soundType = $('soundType'), volume = $('volume');

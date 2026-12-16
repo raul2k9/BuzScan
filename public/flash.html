@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050512">
+<title>StrikeOne — Light Up The Night</title>
+<link rel="stylesheet" href="/flash.css">
+<script src="/socket.io/socket.io.js"></script>
+<script src="/flash-engine.js"></script>
+<script src="/flash-audience.js" defer></script>
+</head>
+<body class="flash-audience">
+<div id="lightWash" aria-hidden="true"></div>
+<canvas id="fireworks" aria-hidden="true"></canvas>
+<header class="audience-top"><span class="flash-logo">STRIKE<span>ONE</span> / LIVE</span><span id="flashConnection" role="status">Connecting</span></header>
+<main class="audience-stage">
+  <p class="show-eyebrow" id="showEyebrow">A THOUSAND LIGHTS. ONE MOMENT.</p>
+  <div id="countdownNumber" class="countdown-number" hidden></div>
+  <h1 id="showMessage">LIGHT UP<br>THE NIGHT</h1>
+  <p id="showSubtitle">Your phone. Part of something bigger.</p>
+  <p id="showStatus" role="status">Join below to become part of the show.</p>
+</main>
+<div class="audience-controls" id="audienceControls" hidden>
+  <button id="phoneTorch" type="button" aria-pressed="false">Enable flashlight</button>
+  <button id="phoneFullscreen" type="button">Full screen</button>
+  <button id="phoneReduce" type="button" aria-pressed="false">Reduce motion</button>
+  <button id="phoneLeave" type="button">Leave / lights off</button>
+</div>
+<section class="show-consent" id="showConsent" aria-label="Join light show">
+  <div class="consent-card">
+    <span class="show-eyebrow">STRIKEONE FLASH EXPERIENCE</span>
+    <h2>Become a light<br>in the crowd.</h2>
+    <p>The host controls screen colors, messages and optional phone flashlights. This experience uses flashing light and moving fireworks, which may affect people with photosensitive epilepsy or light sensitivity. You can leave at any time.</p>
+    <label><input id="flashConsent" type="checkbox"> I understand and want to join the flashing light show.</label>
+    <label><input id="torchConsent" type="checkbox"> Also enable my rear flashlight (requires camera permission; no video is recorded or uploaded).</label>
+    <button class="flash-primary" id="joinShow" type="button">JOIN THE LIGHT SHOW</button>
+    <button id="joinGentle" type="button">Join with reduced motion — no flashing</button>
+    <p class="consent-note" id="consentStatus" role="status">Keep this page visible. Hardware flashlight support varies; screen colors work without it.</p>
+  </div>
+</section>
+</body>
+</html>

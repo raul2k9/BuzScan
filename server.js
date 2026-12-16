@@ -16,6 +16,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 6 * 1024 * 1024 });
+const flashController = require('./flash-controller')(app, io);
 const responseFeatures = { answering: true, name: false, audio: false, video: false, resubmit: false };
 const media = new Map();
 let mediaBytes = 0;
@@ -153,6 +154,7 @@ app.get('/api/qr', async (req, res) => {
 // ---------- sockets ----------
 io.on('connection', (socket) => {
   socket.data = {};
+  flashController.connect(socket);
 
   socket.on('admin:auth', ({ user, pass } = {}, cb) => {
     if (user === ADMIN_USER && pass === ADMIN_PASS) {
