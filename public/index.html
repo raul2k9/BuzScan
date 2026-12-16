@@ -409,54 +409,80 @@
 
   // ---------- torch ----------
   let torchStream = null, torchTimer = null, torchOn = false, torchGeneration = 0;
-  let torchRequest = null;
+  let torchRequest = null, torchStarting = null;
   function ensureTorch(requestPermission = false) {
     if (torchRequest) return torchRequest;
-    torchRequest = openTorch(requestPermission).finally(() => { torchRequest = null; });
-    return torchRequest;
+    const request = openTorch(requestPermission, torchGeneration).finally(() => {
+      if (torchRequest === request) torchRequest = null;
+    });
+    torchRequest = request;
+    return request;
   }
-  async function openTorch(requestPermission) {
+  async function openTorch(requestPermission, generation) {
     if (torchStream) return torchStream;
     try {
       if (!requestPermission) {
         const permission = await navigator.permissions?.query({ name: 'camera' });
         if (permission?.state !== 'granted') return null;
       }
-      torchStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 } },
         audio: false,
       });
-      if (!torchStream.getVideoTracks()[0]?.getCapabilities?.().torch) {
-        torchStream.getTracks().forEach(t => t.stop());
-        torchStream = null;
+      if (generation !== torchGeneration || !torchAllowed) {
+        stream.getTracks().forEach(t => t.stop());
+        return null;
+      }
+      if (!stream.getVideoTracks()[0]?.getCapabilities?.().torch) {
+        stream.getTracks().forEach(t => t.stop());
         say(torchNote, 'torchUnsupported');
         return null;
       }
+      torchStream = stream;
       say(torchNote, 'torchEnabled');
-      return torchStream;
+      return stream;
     } catch(e) {
-      say(torchNote, 'torchUnavailable');
+      if (generation === torchGeneration) say(torchNote, 'torchUnavailable');
       return null;
     }
   }
-  async function torchFlashStart() {
+  function torchFlashStart() {
     if (!torchAllowed || torchTimer) return;
-    const generation = ++torchGeneration;
+    if (torchStarting) return torchStarting;
+    const start = startTorch(torchGeneration).finally(() => {
+      if (torchStarting === start) torchStarting = null;
+    });
+    torchStarting = start;
+    return start;
+  }
+  async function startTorch(generation) {
     const s = await ensureTorch(true);
-    if (generation !== torchGeneration || !torchAllowed) { s?.getTracks().forEach(t => t.stop()); if (torchStream === s) torchStream = null; return; }
+    if (generation !== torchGeneration || !torchAllowed) return;
     if (!s) { startScreenStrobe(); return; }
     const track = s.getVideoTracks()[0];
     try { await track.applyConstraints({ advanced: [{ torch: true }] }); }
-    catch(e) { stopTorch(); startScreenStrobe(); say(torchNote, 'torchFailed'); return; }
-    if (generation !== torchGeneration) { s.getTracks().forEach(t => t.stop()); return; }
+    catch(e) {
+      if (generation === torchGeneration) { stopTorch(); startScreenStrobe(); say(torchNote, 'torchFailed'); }
+      return;
+    }
+    if (generation !== torchGeneration) return;
+    stopScreenStrobe();
     torchOn = true;
+    let applying = false;
     torchTimer = setInterval(async () => {
-      try { await track.applyConstraints({ advanced: [{ torch: !torchOn }] }); torchOn = !torchOn; }
-      catch(e) { stopTorch(); }
+      if (applying || generation !== torchGeneration) return;
+      applying = true;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: !torchOn }] });
+        if (generation === torchGeneration) torchOn = !torchOn;
+      } catch(e) {
+        if (generation === torchGeneration) { stopTorch(); startScreenStrobe(); say(torchNote, 'torchFailed'); }
+      } finally { applying = false; }
     }, 420);
   }
   function stopTorch() {
     torchGeneration++;
+    torchStarting = null; torchRequest = null;
     clearInterval(torchTimer); torchTimer = null; torchOn = false;
     if (torchStream) { torchStream.getTracks().forEach(t => t.stop()); torchStream = null; }
     stopScreenStrobe();
