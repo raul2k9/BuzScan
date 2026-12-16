@@ -7,6 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <title>StrikeOne eBuzzer</title>
 <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+<script src="/player-text.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html,body { height:100%; overflow:hidden; }
@@ -104,6 +105,8 @@
   #responses button { touch-action:none; background:#334155; color:white; border:1px solid #64748b; }
   #responses video { width:160px; max-height:120px; }
   #responseMessage { font-size:13px; color:#fbbf24; }
+  #bigButton span { max-width:92%; overflow-wrap:anywhere; white-space:pre-wrap; }
+  #status, #torchNote, #responseMessage, #answerStatus, #spotOverlay .big, #spotOverlay .small { white-space:pre-wrap; overflow-wrap:anywhere; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -129,7 +132,7 @@
 <div id="spotOverlay"><div class="big">WINNER</div><div class="small">CORRECT ANSWER!</div></div>
 <div id="screenStrobe"></div>
 <section id="responses" aria-label="Your response">
-  <strong>Your answer · <span id="responseSession"></span></strong>
+  <strong><span id="responseHeading">Your answer</span> · <span id="responseSession"></span></strong>
   <div id="nameResponse"><input id="answerName" maxlength="60" placeholder="Your name"><button id="saveName">Save name</button></div>
   <div id="audioResponse"><button id="recordAudio">Press to record Audio to Answer</button></div>
   <div id="videoResponse"><button id="recordVideo">Press to record Video to Answer</button></div>
@@ -147,21 +150,51 @@
   const btn = $('bigButton'), btnNum = $('btnNum'), btnPos = $('btnPos');
   const statusEl = $('status'), connPill = $('connPill'), torchNote = $('torchNote'), bottombar = $('bottombar');
 
+  let textValues = { ...PlayerText.defaults };
   let playerId = null, myRank = null, isWinner = false;
   let settings = null, torchAllowed = true;
   let armed = false, sessionActive = false;
   let live = false;   // sessionActive && armed
-  function setLive() { live = armed && sessionActive; refreshButton(); }
+  function setLive() { live = armed && sessionActive; refreshButton(); refreshBoundText(); }
 
-  const ORD = n => n===1?'1st':n===2?'2nd':n===3?'3rd':n+'th';
+  const ORD = n => PlayerText.ordinal(n, textValues);
   const deviceLabel = `${navigator.userAgent.includes('Android') ? 'Android' : /iP(hone|ad|od)/.test(navigator.userAgent) ? 'iOS' : 'Device'} · ${screen.width}×${screen.height}`;
-  bottombar.textContent = deviceLabel;
 
   let responseFeatures = {}, responseSession = null, nameSaved = false;
   let answerTurn = null, uploadPending = false, permissionPending = false;
   const mediaReady = () => answerTurn?.canAnswer && answerTurn.status !== 'submitted' && (!responseFeatures.name || nameSaved);
   let capture = null, captureGeneration = 0, meterFrame = null, meterContext = null;
-  const message = text => { $('responseMessage').textContent = text; };
+  const textBindings = new Map();
+  function textContext(variables = {}) {
+    const number = variables.number ?? myRank;
+    return { playerId:playerId ?? '—', session:responseSession ?? '—', device:deviceLabel, kind:'', time:'00:00', error:'', ...variables, number:number ?? '—', rank:number == null ? '—' : ORD(number) };
+  }
+  function paintText(element, binding) {
+    const variables = textContext(binding.variables);
+    if (['audio', 'video'].includes(variables.kind)) variables.kind = PlayerText.format(variables.kind + 'Kind', textValues);
+    const text = PlayerText.format(binding.key, textValues, variables);
+    if (binding.attribute) element.setAttribute(binding.attribute, text);
+    else element.textContent = text;
+  }
+  function say(element, key, variables = {}, attribute = '') {
+    const binding = { key, variables, attribute };
+    let bindings = textBindings.get(element);
+    if (!bindings) textBindings.set(element, bindings = new Map());
+    bindings.set(attribute, binding);
+    paintText(element, binding);
+  }
+  function refreshBoundText() {
+    for (const [element, bindings] of textBindings) for (const binding of bindings.values()) paintText(element, binding);
+  }
+  function applyText(value) {
+    textValues = { ...PlayerText.defaults, ...value };
+    refreshBoundText();
+  }
+  const message = (key, variables) => say($('responseMessage'), key, variables);
+  function showError(element, error, fallback) {
+    const key = PlayerText.fields.find(field => field.key.startsWith('error') && field.text === error)?.key;
+    say(element, key || (error ? 'otherError' : fallback), { error:error || '' });
+  }
   function cancelCapture() {
     captureGeneration++;
     if (capture) {
@@ -183,11 +216,11 @@
     $('responses').style.display = visible ? 'block' : 'none';
     $('nameResponse').hidden = !responseFeatures.name || nameSaved;
     for (const kind of ['audio', 'video']) $(kind + 'Response').hidden = !responseFeatures[kind] || !mediaReady() || !!capture || permissionPending || uploadPending;
-    if (visible && responseFeatures.name && !nameSaved) message('Save your name first to access recording options.');
-    $('responseSession').textContent = 'Session #' + responseSession;
+    if (visible && responseFeatures.name && !nameSaved) message('nameFirst');
+    say($('responseSession'), 'responseSession');
     $('answerStatus').hidden = answerTurn?.answering === false || !answerTurn || (!enabled && !['correct', 'wrong', 'superseded'].includes(answerTurn.status)) || visible;
-    const labels = { submitted:'Answer submitted successfully. Waiting for the host to review.', wrong:'Your answer was marked wrong. The next eligible ranked participant can now answer.', correct:'Correct answer — you are the session winner!', superseded:'The host revised the markings. Another participant is now the winner.' };
-    $('answerStatusText').textContent = labels[answerTurn?.status] || (answerTurn?.canAnswer ? 'It is your turn to answer.' : 'Waiting for your turn to answer.');
+    const labels = { submitted:'submitted', wrong:'wrong', correct:'correct', superseded:'superseded' };
+    say($('answerStatusText'), labels[answerTurn?.status] || (answerTurn?.canAnswer ? 'turnReady' : 'turnWaiting'));
     $('retryAnswer').hidden = !(answerTurn?.canAnswer && answerTurn.status === 'submitted' && responseFeatures.resubmit);
     if (!visible || (capture && !responseFeatures[capture.kind])) cancelCapture();
   }
@@ -208,10 +241,10 @@
       analyser = meterContext.createAnalyser(); analyser.fftSize = 512;
       meterContext.createMediaStreamSource(stream).connect(analyser);
       samples = new Uint8Array(analyser.fftSize);
-    } catch (err) { message('Recording; live waveform is unavailable on this browser.'); }
+    } catch (err) { message('waveformUnavailable'); }
     const draw = () => {
       const seconds = Math.min(30, Math.floor((performance.now() - startedAt) / 1000));
-      $('recordingTimer').textContent = '00:' + String(seconds).padStart(2, '0') + ' / 00:30';
+      say($('recordingTimer'), 'timer', { time:'00:' + String(seconds).padStart(2, '0') });
       ctx.fillStyle = '#111d32'; ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2; ctx.beginPath();
       if (analyser) analyser.getByteTimeDomainData(samples);
@@ -229,10 +262,10 @@
     if (!answerTurn?.canAnswer || uploadPending) return;
     if (kind === 'name') payload.text = $('answerName').value;
     else {
-      if (blob.size > 5 * 1024 * 1024) return message('File exceeds 5 MB. Please record a shorter answer.');
+      if (blob.size > 5 * 1024 * 1024) return message('uploadTooLarge');
       payload.bytes = await blob.arrayBuffer(); payload.mime = blob.type;
     }
-    uploadPending = true; renderResponses(); message('Submitting answer…');
+    uploadPending = true; renderResponses(); message('submitting');
     socket.timeout(20000).emit('player:response', payload, (err, result) => {
       if (sessionId !== responseSession || payload.revision !== answerTurn?.revision) return;
       uploadPending = false;
@@ -241,22 +274,24 @@
         else if (answerTurn) answerTurn.status = 'submitted';
       }
       renderResponses();
-      message(err ? 'Upload failed. Please record again to retry.' : result.error || 'Saved successfully.');
+      if (err) message('uploadFailed');
+      else if (result.error) showError($('responseMessage'), result.error, 'uploadFailed');
+      else message('saved');
     });
   }
   $('saveName').onclick = () => sendResponse('name');
   $('retryAnswer').onclick = () => {
     socket.timeout(10000).emit('answer:review', { action:'resubmit', sessionId:responseSession, playerId, revision:answerTurn?.revision || 0 }, (err, result) => {
-      if (err || result.error) $('answerStatusText').textContent = result?.error || 'Could not request resubmission.';
+      if (err || result?.error) showError($('answerStatusText'), result?.error, 'retryFailed');
     });
   };
   async function startCapture(kind) {
     if (capture || permissionPending || uploadPending || !responseFeatures[kind] || !mediaReady()) return;
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return message('Recording is not supported in this browser.');
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return message('recordingUnsupported');
     const generation = ++captureGeneration, sessionId = responseSession, revision = answerTurn.revision;
     permissionPending = true; renderResponses();
     stopWinnerSound(); stopTorch();
-    message('Allow microphone' + (kind === 'video' ? ' and camera' : '') + ' access to record.');
+    message(kind === 'video' ? 'videoPermission' : 'audioPermission');
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio:true, video: kind === 'video' ? { facingMode:'user', width:320, height:240 } : false });
@@ -269,7 +304,7 @@
       capture = entry;
       recorder.ondataavailable = e => {
         entry.size += e.data.size; entry.chunks.push(e.data);
-        if (entry.size > 5 * 1024 * 1024 && recorder.state !== 'inactive') { entry.discard = true; recorder.stop(); message('Recording too large; please try a shorter answer.'); }
+        if (entry.size > 5 * 1024 * 1024 && recorder.state !== 'inactive') { entry.discard = true; recorder.stop(); message('recordingTooLarge'); }
       };
       recorder.onstop = () => {
         clearTimeout(entry.timer); stream.getTracks().forEach(t => t.stop());
@@ -277,16 +312,16 @@
         if (!entry.discard && sessionId === responseSession && revision === answerTurn?.revision && mediaReady() && responseFeatures[kind]) sendResponse(kind, new Blob(entry.chunks, { type:recorder.mimeType }));
         else renderResponses();
       };
-      recorder.onerror = () => { message('Recording failed. Please retry.'); cancelCapture(); };
+      recorder.onerror = () => { message('recordingFailed'); cancelCapture(); };
       if (kind === 'video') { $('capturePreview').srcObject = stream; $('capturePreview').hidden = false; }
       recorder.start(250);
       startMeter(stream); renderResponses(); $('stopRecording').hidden = false;
       entry.timer = setTimeout(stopCapture, 30000);
-      message('Recording ' + kind + '… Press Stop recording & submit when finished.');
+      message('recording', { kind });
     } catch (err) {
       stream?.getTracks().forEach(t => t.stop());
       if (generation !== captureGeneration) return;
-      cancelCapture(); renderResponses(); message('Camera/microphone unavailable or permission denied. Check browser permissions and retry.');
+      cancelCapture(); renderResponses(); message('mediaUnavailable');
     }
   }
   function stopCapture() { if (capture?.recorder.state === 'recording') capture.recorder.stop(); }
@@ -303,7 +338,8 @@
     renderOutcome(turn);
     if (turn.canAnswer && turn.status !== 'submitted' && (responseFeatures.audio || responseFeatures.video)) { stopWinnerSound(); stopTorch(); }
     renderResponses();
-    if (turn.status === 'retry') message('The host or you requested a resubmission. Record your answer again.');
+    if (turn.status === 'retry') message('retryRequested');
+    refreshBoundText();
   });
 
   // ---------- audio ----------
@@ -393,13 +429,13 @@
       if (!torchStream.getVideoTracks()[0]?.getCapabilities?.().torch) {
         torchStream.getTracks().forEach(t => t.stop());
         torchStream = null;
-        torchNote.textContent = 'Hardware flashlight unsupported — using screen flash when you win.';
+        say(torchNote, 'torchUnsupported');
         return null;
       }
-      torchNote.textContent = 'Phone flashlight enabled';
+      say(torchNote, 'torchEnabled');
       return torchStream;
     } catch(e) {
-      torchNote.textContent = 'Torch unavailable — using screen flash instead';
+      say(torchNote, 'torchUnavailable');
       return null;
     }
   }
@@ -411,7 +447,7 @@
     if (!s) { startScreenStrobe(); return; }
     const track = s.getVideoTracks()[0];
     try { await track.applyConstraints({ advanced: [{ torch: true }] }); }
-    catch(e) { stopTorch(); startScreenStrobe(); torchNote.textContent = 'Flashlight unavailable — using screen flash'; return; }
+    catch(e) { stopTorch(); startScreenStrobe(); say(torchNote, 'torchFailed'); return; }
     if (generation !== torchGeneration) { s.getTracks().forEach(t => t.stop()); return; }
     torchOn = true;
     torchTimer = setInterval(async () => {
@@ -429,7 +465,7 @@
   function stopScreenStrobe() { $('screenStrobe').style.display = 'none'; }
 
   // vibration capability note (iOS Safari has none)
-  if (!('vibrate' in navigator)) torchNote.textContent = 'Note: this device does not support web vibration';
+  if (!('vibrate' in navigator)) say(torchNote, 'vibrationUnavailable');
 
   function confetti() {
     const box = $('confetti');
@@ -448,15 +484,15 @@
   }
 
   // ---------- button state ----------
-  function setButton(state, bigText, smallText) {
+  function setButton(state, bigKey, smallKey) {
     btn.className = state; btn.disabled = state !== 'red';
-    btnPos.textContent = bigText; btnNum.textContent = smallText;
+    say(btnPos, bigKey); say(btnNum, smallKey);
   }
 
   function refreshButton() {
     if (myRank != null) return; // handled by handleRanked
-    if (live) { setButton('red', 'TAP!', '#' + (playerId ?? '—')); statusEl.innerHTML = '<b>BUZZER LIVE</b> — smash it!'; }
-    else { setButton('locked', 'LOCKED', '#' + (playerId ?? '—')); statusEl.textContent = 'Buzzer is locked — wait for the host.'; }
+    if (live) { setButton('red', 'liveButton', 'playerLabel'); say(statusEl, 'liveStatus'); }
+    else { setButton('locked', 'lockedButton', 'playerLabel'); say(statusEl, 'lockedStatus'); }
   }
 
   function handleRanked({ rank }) {
@@ -471,9 +507,10 @@
       });
     }
     isWinner = false;
-    setButton('done', ORD(rank), 'BUZZER POSITION');
-    statusEl.textContent = rank === 1 ? '1st to buzz — your turn to answer. A correct answer wins.' : ORD(rank) + ' to buzz — wait for your answering turn.';
+    setButton('done', 'rankedButton', 'rankedLabel');
+    say(statusEl, rank === 1 ? 'firstBuzzStatus' : 'rankedStatus');
     renderResponses();
+    refreshBoundText();
   }
 
   function renderOutcome(turn) {
@@ -481,20 +518,21 @@
     isWinner = turn.winnerId === playerId;
     myRank = turn.rank;
     if (isWinner) {
-      setButton('green', 'CONGRATS!', 'WINNER · BUZZED ' + ORD(turn.rank).toUpperCase());
-      statusEl.textContent = (turn.answering === false ? 'You are the buzzer winner of Session #' : 'Correct answer — you win Session #') + turn.sessionId + '!';
+      setButton('green', 'winnerButton', 'winnerLabel');
+      say(statusEl, turn.answering === false ? 'buzzerWinner' : 'correctWinner');
       if (!wasWinner) { startWinnerSound(); torchFlashStart(); confetti(); }
     } else {
       if (wasWinner) {
         stopWinnerSound(); stopTorch(); $('confetti').replaceChildren();
       }
-      setButton('done', ORD(turn.rank), 'BUZZER POSITION');
-      statusEl.textContent = turn.answering === false ? 'You buzzed ' + ORD(turn.rank) + (turn.winnerId != null ? ' — the host has selected another ranked winner.' : ' — waiting for a winner.')
-        : turn.status === 'wrong' ? 'Answer marked wrong — answering passes to the next eligible rank.'
-        : turn.status === 'superseded' ? 'The host changed the winner. Your buzzer position remains ' + ORD(turn.rank) + '.'
-        : turn.winnerId != null ? 'The host has selected the correct-answer winner.'
-        : turn.canAnswer ? (turn.status === 'submitted' ? 'Answer submitted — waiting for review.' : ORD(turn.rank) + ' to buzz — your turn to answer.')
-        : 'You buzzed ' + ORD(turn.rank) + ' — waiting for your answering turn.';
+      setButton('done', 'rankedButton', 'rankedLabel');
+      const key = turn.answering === false ? (turn.winnerId != null ? 'buzzerOther' : 'buzzerWaiting')
+        : turn.status === 'wrong' ? 'wrongStatus'
+        : turn.status === 'superseded' ? 'replacedStatus'
+        : turn.winnerId != null ? 'otherWinner'
+        : turn.canAnswer ? (turn.status === 'submitted' ? 'submittedStatus' : 'yourTurn')
+        : 'waitingTurn';
+      say(statusEl, key);
     }
   }
 
@@ -507,14 +545,18 @@
 
   // ---------- sockets ----------
   socket.on('connect', () => {
-    connPill.textContent = 'online ●';
+    say(connPill, 'online');
     if (playerId == null) socket.emit('player:join', { device: deviceLabel });
     else socket.emit('player:join', { device: deviceLabel }); // re-join gets a fresh id
   });
-  socket.on('disconnect', () => { connPill.textContent = 'offline ○'; armed = false; sessionActive = false; setLive(); });
+  socket.on('disconnect', () => { say(connPill, 'offline'); armed = false; sessionActive = false; setLive(); });
 
+  let receivedText = false;
+  socket.on('text:update', value => { receivedText = true; applyText(value); });
   socket.on('player:joined', (d) => {
+    receivedText = true;
     playerId = d.playerId;
+    applyText(d.playerText);
     settings = d.settings; torchAllowed = d.torchEnabled;
     responseFeatures = d.responseFeatures || {}; renderResponses();
     armed = d.armed; sessionActive = d.sessionActive;
@@ -530,12 +572,12 @@
   socket.on('game:reset', () => location.reload());
 
   // spotlight: host highlights the winner of a session
-  socket.on('spotlight', ({ winnerPlayerId, rank }) => {
+  socket.on('spotlight', ({ winnerPlayerId, rank, sessionId }) => {
     $('blankOverlay').style.display = 'none';
     $('spotOverlay').style.display = 'none';
     stopWinnerSound(); stopTorch();
     if (playerId === winnerPlayerId) {
-      $('spotOverlay').querySelector('.small').textContent = 'SESSION WINNER · BUZZED ' + ORD(rank).toUpperCase();
+      say($('spotOverlay').querySelector('.small'), 'spotlightSubtitle', { number:rank, session:sessionId });
       $('spotOverlay').style.display = 'flex';
       startWinnerSound();
       torchFlashStart();
@@ -558,10 +600,22 @@
     doVibrate();
     playPattern();
     btn.disabled = true;
-    btnPos.textContent = '…';
-    statusEl.textContent = 'Buzz recorded! Waiting for result…';
+    say(btnPos, 'pendingButton');
+    say(statusEl, 'pendingStatus');
     socket.emit('player:press');
   });
+  for (const [selector, key, attribute] of [
+    ['title', 'pageTitle'], ['#topbar .pill', 'brand'], ['#bottombar', 'device'],
+    ['#connPill', 'connecting'], ['#btnPos', 'waitingButton'], ['#btnNum', 'playerLabel'], ['#status', 'connectingStatus'],
+    ['#spotOverlay .big', 'spotlightTitle'], ['#spotOverlay .small', 'spotlightSubtitle'],
+    ['#responses', 'responseAria', 'aria-label'], ['#responseHeading', 'responseHeading'], ['#responseSession', 'responseSession'],
+    ['#answerName', 'namePlaceholder', 'placeholder'], ['#saveName', 'saveName'],
+    ['#recordAudio', 'recordAudio'], ['#recordVideo', 'recordVideo'], ['#stopRecording', 'stopRecording'],
+    ['#retryAnswer', 'resubmit'], ['#waveform', 'waveformAria', 'aria-label'], ['#recordingTimer', 'timer'], ['#responseMessage', 'recordingHint'],
+  ]) say(document.querySelector(selector), key, {}, attribute);
+  fetch('/api/player-text', { cache:'no-store' }).then(response => response.json()).then(value => {
+    if (!receivedText) applyText(value);
+  }).catch(() => {});
 })();
 </script>
 </body>

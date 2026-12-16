@@ -3,6 +3,8 @@ const http = require('http');
 const path = require('path');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
+const PlayerText = require('./public/player-text');
+let playerText = { ...PlayerText.defaults };
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_USER = process.env.ADMIN_USER || 'admin';
@@ -99,6 +101,7 @@ function adminState() {
 
   return {
     responseFeatures,
+    playerText,
     mediaBytes,
     armed,
     sessionActive: !!current,
@@ -128,6 +131,10 @@ function adminState() {
 function broadcastAdminState() {
   io.to('admin').emit('state:update', adminState());
 }
+
+app.get('/api/player-text', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(playerText);
+});
 
 // ---------- QR ----------
 app.get('/api/qr', async (req, res) => {
@@ -171,6 +178,7 @@ io.on('connection', (socket) => {
     socket.data.playerId = id;
     socket.emit('player:joined', {
       playerId: id,
+      playerText,
       responseFeatures,
       torchEnabled,
       settings: { ...settings },
@@ -315,6 +323,17 @@ io.on('connection', (socket) => {
     if (!socket.data.admin || typeof cb !== 'function') return;
     const item = media.get(key);
     cb(item || { error: 'Recording no longer available.' });
+  });
+
+  socket.on('admin:playerText', (value, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    if (!socket.data.admin) return reply({ error: 'Not authorized.' });
+    const error = PlayerText.validate(value);
+    if (error) return reply({ error });
+    playerText = { ...playerText, ...value };
+    io.emit('text:update', playerText);
+    broadcastAdminState();
+    reply({ ok: true, playerText });
   });
 
   socket.on('admin:settings', (s) => {

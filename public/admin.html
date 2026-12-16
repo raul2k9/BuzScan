@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>StrikeOne eBuzzer — Admin</title>
 <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+<script src="/player-text.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   body {
@@ -47,6 +48,9 @@
   .bigbtn:active { transform:scale(.97); }
   #armBtn { background:linear-gradient(135deg,#22c55e,#15803d); color:#fff; box-shadow:0 6px 20px rgba(34,197,94,.4); }
   #armBtn.off { background:linear-gradient(135deg,#64748b,#334155); box-shadow:none; }
+  #answeringModeBtn { width:100%; margin-bottom:8px; background:linear-gradient(135deg,#22c55e,#15803d); color:#fff; }
+  #answeringModeBtn.off { background:linear-gradient(135deg,#64748b,#334155); }
+  #answeringModeBtn:focus-visible { outline:3px solid #fbbf24; outline-offset:3px; }
   #sessBtn { background:linear-gradient(135deg,#0ea5e9,#0369a1); color:#fff; box-shadow:0 6px 20px rgba(14,165,233,.4); }
   #sessBtn.stop { background:linear-gradient(135deg,#f59e0b,#b45309); box-shadow:0 6px 20px rgba(245,158,11,.4); }
   #torchBtn { background:linear-gradient(135deg,#0ea5e9,#0369a1); color:#fff; box-shadow:0 6px 20px rgba(14,165,233,.4); }
@@ -124,6 +128,18 @@
   }
   #loginBtn:active { transform:scale(.97); }
   #loginErr { color:#f87171; font-size:13px; margin-top:10px; min-height:18px; }
+  .textEditor p, .textEditor small { color:#94a3b8; font-size:13px; line-height:1.5; }
+  .textEditor input[type=search], .textEditor textarea { width:100%; padding:10px; margin:8px 0; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#e2e8f0; font:inherit; }
+  .textEditor textarea { resize:vertical; min-height:64px; }
+  .textEditor details { padding:12px 0; border-bottom:1px solid #334155; }
+  .textEditor summary { cursor:pointer; font-weight:700; }
+  .textField { display:block; margin:14px 0; }
+  .textField output { display:block; padding:10px; background:#020617; border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; color:#fbbf24; }
+  #textFields { max-height:520px; overflow:auto; padding-right:10px; }
+  [hidden] { display:none !important; }
+  #textEditorStatus { min-height:24px; color:#fbbf24; margin-top:10px; }
+  .textEditor .btnrow { flex-wrap:wrap; }
+  .textEditor .btnrow button { width:auto; flex:1; min-width:120px; }
 </style>
 </head>
 <body>
@@ -162,7 +178,7 @@
       <div class="card" style="margin-top:18px">
         <h2>Post-buzz Responses</h2>
         <div id="featureControls">
-          <label><input type="checkbox" data-feature="answering"> Answering mode — correct answer wins</label><br>
+          <button class="bigbtn" id="answeringModeBtn" type="button" aria-pressed="true" disabled>ANSWERING MODE: ON</button>
           <p style="font-size:12px;color:#94a3b8">OFF: first buzzer wins immediately. Use Next ranked winner if they are unavailable. Applies to the live session; history keeps its mode.</p>
           <label><input type="checkbox" data-feature="name"> Allow name entry</label><br>
           <label><input type="checkbox" data-feature="audio"> Allow audio answer</label><br>
@@ -217,6 +233,18 @@
         <h2>Session History</h2>
         <div id="history"><div class="empty" style="padding:20px 0">No completed sessions yet.</div></div>
       </div>
+      <section class="card textEditor" style="margin-top:18px" aria-label="Player text editor">
+        <h2>Player Text / Messages</h2>
+        <p>Edit every player-facing stage below. Apply updates to all connected phones without changing ranks, recordings or game rules. Blank text hides that label. Keep buzzer labels short.</p>
+        <p>Placeholders: <code>{playerId} {rank} {number} {session} {device} {kind} {time} {error}</code>. Previews use sample data. Plain text only; browser permission dialogs cannot be changed.</p>
+        <input type="search" id="textSearch" placeholder="Search messages or stages…" aria-label="Search editable player text">
+        <div id="textFields"></div>
+        <div class="btnrow"><button class="copyBtn" id="applyTextBtn">Apply text to all phones</button><button class="copyBtn" id="defaultsTextBtn">Load defaults into editor</button></div>
+        <div class="btnrow"><button class="copyBtn" id="exportTextBtn">Export text JSON</button><button class="copyBtn" id="importTextBtn">Import text JSON</button></div>
+        <input type="file" id="textImport" accept="application/json,.json" hidden>
+        <div id="textEditorStatus" role="status" aria-live="polite"></div>
+        <small>Settings remain through Reset All, but are temporary on this server. Export your text before a restart or deployment. Import it and click Apply to restore.</small>
+      </section>
     </div>
   </div>
 </div>
@@ -312,11 +340,94 @@
     } catch(e) {}
   };
 
+  $('answeringModeBtn').onclick = () => {
+    if (!state) return;
+    socket.emit('admin:responseFeatures', { answering:state.responseFeatures?.answering === false });
+  };
   document.querySelectorAll('[data-feature]').forEach(input => input.onchange = () => {
     const value = {};
     document.querySelectorAll('[data-feature]').forEach(el => { value[el.dataset.feature] = el.checked; });
     socket.emit('admin:responseFeatures', value);
   });
+  let textDraft = null, textBase = {}, textDirty = false, textSnapshot = '';
+  const textInputs = new Map(), textPreviews = new Map();
+  const textStatus = text => { $('textEditorStatus').textContent = text; };
+  function previewText() {
+    if (!textDraft) return;
+    const sample = { playerId:12, number:2, rank:PlayerText.ordinal(2, textDraft), session:3, device:'Android · Example phone', kind:PlayerText.format('audioKind', textDraft), time:'00:12', error:'Example error' };
+    for (const field of PlayerText.fields) textPreviews.get(field.key).textContent = PlayerText.format(field.key, textDraft, sample);
+  }
+  function loadTextDraft(value) {
+    textDraft = { ...PlayerText.defaults, ...value };
+    for (const [key, input] of textInputs) input.value = textDraft[key];
+    textDirty = JSON.stringify(textDraft) !== JSON.stringify(textBase);
+    previewText();
+  }
+  function syncTextEditor() {
+    if (!textInputs.size) {
+      const groups = new Map();
+      for (const field of PlayerText.fields) {
+        let group = groups.get(field.group);
+        if (!group) {
+          group = document.createElement('details');
+          const summary = document.createElement('summary'); summary.textContent = field.group; group.appendChild(summary);
+          groups.set(field.group, group); $('textFields').appendChild(group);
+        }
+        const wrapper = document.createElement('div'); wrapper.className = 'textField'; wrapper.dataset.search = (field.group + ' ' + field.label + ' ' + field.text).toLowerCase();
+        const label = document.createElement('label'); label.htmlFor = 'text-' + field.key; label.textContent = field.label;
+        const input = document.createElement('textarea'); input.id = label.htmlFor; input.maxLength = 500; input.rows = 2; input.placeholder = field.text;
+        const output = document.createElement('output'); output.setAttribute('aria-label', field.label + ' sample preview');
+        input.oninput = () => { textDraft[field.key] = input.value; textDirty = true; previewText(); textStatus('Unsaved changes — click Apply to update phones.'); };
+        wrapper.append(label, input, output); group.appendChild(wrapper); textInputs.set(field.key, input); textPreviews.set(field.key, output);
+      }
+    }
+    const values = { ...PlayerText.defaults, ...state.playerText }, snapshot = JSON.stringify(values);
+    if (snapshot === textSnapshot) return;
+    if (textDirty) { textStatus('Server text changed; your unsaved draft is preserved. Apply sends only your changed fields.'); return; }
+    textBase = values; textSnapshot = snapshot; loadTextDraft(values);
+  }
+  $('textSearch').oninput = () => {
+    const query = $('textSearch').value.toLowerCase();
+    for (const group of $('textFields').children) {
+      let matches = false;
+      for (const field of group.querySelectorAll('.textField')) { field.hidden = !field.dataset.search.includes(query); matches ||= !field.hidden; }
+      group.hidden = !matches;
+      if (query && matches) group.open = true;
+    }
+  };
+  $('applyTextBtn').onclick = () => {
+    const error = PlayerText.validate(textDraft);
+    if (error) return textStatus(error);
+    const changes = Object.fromEntries(Object.entries(textDraft).filter(([key, value]) => value !== textBase[key]));
+    const controls = document.querySelectorAll('.textEditor button, .textEditor textarea');
+    controls.forEach(control => { control.disabled = true; });
+    textStatus('Applying text…');
+    socket.timeout(10000).emit('admin:playerText', changes, (err, result) => {
+      controls.forEach(control => { control.disabled = false; });
+      if (err || result?.error) return textStatus(result?.error || 'Could not apply text. Please retry.');
+      textBase = result.playerText; textSnapshot = JSON.stringify(textBase); loadTextDraft(textBase); textDirty = false;
+      textStatus('Text applied to all connected phones. Export a backup to keep it across server restarts.');
+    });
+  };
+  $('defaultsTextBtn').onclick = () => { loadTextDraft(PlayerText.defaults); textStatus('Defaults loaded into the draft. Click Apply to publish them.'); };
+  $('exportTextBtn').onclick = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:1, texts:textDraft }, null, 2)], { type:'application/json' }));
+    const link = document.createElement('a'); link.href = url; link.download = 'strikeone-player-text.json'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000); textStatus('Editor text exported. Unsaved draft changes are included.');
+  };
+  $('importTextBtn').onclick = () => $('textImport').click();
+  $('textImport').onchange = async () => {
+    const file = $('textImport').files[0]; $('textImport').value = '';
+    if (!file) return;
+    if (file.size > 256 * 1024) return textStatus('Text JSON must be at most 256 KB.');
+    try {
+      const parsed = JSON.parse(await file.text()), value = parsed?.texts ?? parsed;
+      const error = PlayerText.validate(value);
+      if (error) return textStatus(error);
+      loadTextDraft(value); textStatus('Text imported into the draft. Review previews, then click Apply.');
+    } catch (error) { textStatus('Could not import this JSON file.'); }
+  };
+
   function nextWinnerHTML(session, sessionId, presses) {
     if (session.answering !== false || session.winnerId == null) return '';
     const winner = presses.find(p => p.playerId === session.winnerId);
@@ -444,6 +555,11 @@
   $('spotLiveBtn').onclick = () => spot(state.sessionId);
 
   function renderControls() {
+    const answering = state.responseFeatures?.answering !== false, modeBtn = $('answeringModeBtn');
+    modeBtn.disabled = false;
+    modeBtn.textContent = 'ANSWERING MODE: ' + (answering ? 'ON' : 'OFF');
+    modeBtn.setAttribute('aria-pressed', String(answering));
+    modeBtn.classList.toggle('off', !answering);
     const sb = $('sessBtn'), ab = $('armBtn'), tb = $('torchBtn');
     sb.textContent = state.sessionActive ? '⏹ STOP SESSION' : '▶ START SESSION';
     sb.classList.toggle('stop', !!state.sessionActive);
@@ -460,6 +576,7 @@
   // ---- leaderboard ----
   function render() {
     if (!state) return;
+    syncTextEditor();
     renderControls();
     spotSession = state.spotlightSessionId;
     document.querySelectorAll('[data-feature]').forEach(el => { el.checked = !!state.responseFeatures?.[el.dataset.feature]; });
