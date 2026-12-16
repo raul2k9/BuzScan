@@ -14,7 +14,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 6 * 1024 * 1024 });
-const responseFeatures = { name: false, audio: false, video: false, resubmit: false };
+const responseFeatures = { answering: true, name: false, audio: false, video: false, resubmit: false };
 const media = new Map();
 let mediaBytes = 0;
 const mediaLimit = 64 * 1024 * 1024;
@@ -55,7 +55,9 @@ function parseDevice(ua = '') {
 }
 
 function winnerOf(session) {
-  return session?.presses.find(p => p.answerStatus === 'correct');
+  return session?.answering === false
+    ? session.presses.find(p => p.rank === (session.winnerRank || 1))
+    : session?.presses.find(p => p.answerStatus === 'correct');
 }
 
 function recalculateAnswer(session) {
@@ -71,7 +73,8 @@ function notifyAnswer(session) {
     io.to(player.socketId).emit('answer:turn', {
       sessionId: session.id, rank: press.rank,
       winnerId: winnerOf(session)?.playerId ?? null,
-      canAnswer: !session.resolved && press.rank === (session.answerRank || 1),
+      answering: session.answering !== false,
+      canAnswer: session.answering !== false && !session.resolved && press.rank === (session.answerRank || 1),
       status: press.answerStatus || 'waiting', revision: press.revision || 0,
       name: press.response?.name || '',
     });
@@ -100,6 +103,7 @@ function adminState() {
     armed,
     sessionActive: !!current,
     sessionId: current?.id || null,
+    answering: current?.answering ?? responseFeatures.answering,
     answerRank: current?.answerRank || 1,
     resolved: !!current?.resolved,
     torchEnabled,
@@ -112,6 +116,7 @@ function adminState() {
       id: s.id,
       startedAt: s.startedAt,
       endedAt: s.endedAt,
+      answering: s.answering !== false,
       answerRank: s.answerRank || 1,
       resolved: !!s.resolved,
       winnerId: winnerOf(s)?.playerId ?? null,
@@ -189,6 +194,7 @@ io.on('connection', (socket) => {
       rank: current.presses.length + 1,
     };
     current.presses.push(press);
+    recalculateAnswer(current);
     io.emit('player:ranked', { playerId: id, rank: press.rank, sessionId: current.id });
     notifyAnswer(current);
     broadcastAdminState();
@@ -196,8 +202,21 @@ io.on('connection', (socket) => {
 
   socket.on('admin:responseFeatures', (value = {}) => {
     if (!socket.data.admin) return;
-    for (const key of Object.keys(responseFeatures)) responseFeatures[key] = value[key] === true;
+    for (const key of Object.keys(responseFeatures)) {
+      if (Object.hasOwn(value, key)) responseFeatures[key] = value[key] === true;
+    }
     io.emit('response:features', responseFeatures);
+    if (current && current.answering !== responseFeatures.answering) {
+      current.answering = responseFeatures.answering;
+      for (const press of current.presses) press.revision = (press.revision || 0) + 1;
+      recalculateAnswer(current);
+      notifyAnswer(current);
+      if (spotlightSessionId === current.id) {
+        const winner = winnerOf(current);
+        if (winner) io.emit('spotlight', { sessionId: current.id, winnerPlayerId: winner.playerId, rank: winner.rank });
+        else { spotlightSessionId = null; io.emit('spotlight:off'); }
+      }
+    }
     broadcastAdminState();
   });
 
@@ -207,7 +226,7 @@ io.on('connection', (socket) => {
     const session = current?.id === sessionId ? current : pastSessions.find(s => s.id === sessionId);
     const press = session?.presses.find(p => p.playerId === socket.data.playerId);
     if (!press || !['name', 'audio', 'video'].includes(kind) || !responseFeatures[kind]) return reply({ error: 'This response option is disabled or no buzz was recorded.' });
-    if (session.resolved || press.rank !== (session.answerRank || 1)) return reply({ error: 'It is not your turn to answer.' });
+    if (session.answering === false || session.resolved || press.rank !== (session.answerRank || 1)) return reply({ error: 'It is not your turn to answer.' });
     if (data.revision !== (press.revision || 0)) return reply({ error: 'Answer request changed. Please record again.' });
     if (press.answerStatus === 'submitted') return reply({ error: 'Answer already submitted. Request a resubmission first.' });
     press.response ||= {};
@@ -241,6 +260,7 @@ io.on('connection', (socket) => {
     const session = current?.id === data.sessionId ? current : pastSessions.find(s => s.id === data.sessionId);
     const press = session?.presses.find(p => p.playerId === data.playerId);
     if (!press) return reply({ error: 'Participant or session not found.' });
+    if (session.answering === false) return reply({ error: 'Answering mode is disabled.' });
     const active = !session.resolved && press.rank === (session.answerRank || 1);
     const selfRetry = data.action === 'resubmit' && active && responseFeatures.resubmit && socket.data.playerId === press.playerId && press.answerStatus === 'submitted';
     if (!socket.data.admin && !selfRetry) return reply({ error: 'Not authorized.' });
@@ -274,6 +294,23 @@ io.on('connection', (socket) => {
     reply({ ok: true });
   });
 
+  socket.on('admin:nextWinner', (data = {}, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    if (!socket.data.admin) return reply({ error: 'Not authorized.' });
+    const session = current?.id === data.sessionId ? current : pastSessions.find(s => s.id === data.sessionId);
+    if (!session || session.answering !== false) return reply({ error: 'Use this control in buzzer-only mode.' });
+    const winner = winnerOf(session);
+    if (!winner || winner.playerId !== data.winnerId) return reply({ error: 'Winner changed. Refresh and retry.' });
+    const next = session.presses.find(p => p.rank === winner.rank + 1);
+    if (!next) return reply({ error: 'No next ranked participant yet.' });
+    session.winnerRank = next.rank;
+    recalculateAnswer(session);
+    notifyAnswer(session);
+    if (spotlightSessionId === session.id) io.emit('spotlight', { sessionId: session.id, winnerPlayerId: next.playerId, rank: next.rank });
+    broadcastAdminState();
+    reply({ ok: true });
+  });
+
   socket.on('admin:media', (key, cb) => {
     if (!socket.data.admin || typeof cb !== 'function') return;
     const item = media.get(key);
@@ -298,7 +335,7 @@ io.on('connection', (socket) => {
     armed = !!val;
     if (armed && !current) {
       // arming with no live session starts one automatically
-      current = { id: nextSessionId++, startedAt: Date.now(), presses: [] };
+      current = { id: nextSessionId++, startedAt: Date.now(), presses: [], answering: responseFeatures.answering };
       spotlightSessionId = null;
       io.emit('spotlight:off');
       io.emit('session:start', { sessionId: current.id });
@@ -310,7 +347,7 @@ io.on('connection', (socket) => {
   socket.on('admin:sessionStart', () => {
     if (!socket.data.admin) return;
     if (current) { current.endedAt = Date.now(); pastSessions.push(current); }
-    current = { id: nextSessionId++, startedAt: Date.now(), presses: [] };
+    current = { id: nextSessionId++, startedAt: Date.now(), presses: [], answering: responseFeatures.answering };
     spotlightSessionId = null;
     io.emit('spotlight:off');
     io.emit('session:start', { sessionId: current.id });

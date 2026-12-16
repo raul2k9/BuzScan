@@ -178,14 +178,14 @@
     permissionPending = false;
   }
   function renderResponses() {
-    const enabled = responseFeatures.audio || responseFeatures.video;
+    const enabled = answerTurn?.answering !== false && responseFeatures.answering !== false && (responseFeatures.audio || responseFeatures.video);
     const visible = answerTurn?.canAnswer && answerTurn.status !== 'submitted' && enabled;
     $('responses').style.display = visible ? 'block' : 'none';
     $('nameResponse').hidden = !responseFeatures.name || nameSaved;
     for (const kind of ['audio', 'video']) $(kind + 'Response').hidden = !responseFeatures[kind] || !mediaReady() || !!capture || permissionPending || uploadPending;
     if (visible && responseFeatures.name && !nameSaved) message('Save your name first to access recording options.');
     $('responseSession').textContent = 'Session #' + responseSession;
-    $('answerStatus').hidden = !answerTurn || (!enabled && !['correct', 'wrong', 'superseded'].includes(answerTurn.status)) || visible;
+    $('answerStatus').hidden = answerTurn?.answering === false || !answerTurn || (!enabled && !['correct', 'wrong', 'superseded'].includes(answerTurn.status)) || visible;
     const labels = { submitted:'Answer submitted successfully. Waiting for the host to review.', wrong:'Your answer was marked wrong. The next eligible ranked participant can now answer.', correct:'Correct answer — you are the session winner!', superseded:'The host revised the markings. Another participant is now the winner.' };
     $('answerStatusText').textContent = labels[answerTurn?.status] || (answerTurn?.canAnswer ? 'It is your turn to answer.' : 'Waiting for your turn to answer.');
     $('retryAnswer').hidden = !(answerTurn?.canAnswer && answerTurn.status === 'submitted' && responseFeatures.resubmit);
@@ -294,7 +294,7 @@
   $('recordVideo').onclick = () => startCapture('video');
   $('stopRecording').onclick = stopCapture;
   window.addEventListener('pagehide', cancelCapture);
-  socket.on('response:features', value => { cancelCapture(); responseFeatures = value; if (!mediaReady() || !value.video) stopTorch(); renderResponses(); });
+  socket.on('response:features', value => { cancelCapture(); responseFeatures = value; renderResponses(); });
   socket.on('answer:turn', turn => {
     if (responseSession !== turn.sessionId && !turn.canAnswer && turn.winnerId !== playerId) return;
     const changed = responseSession !== turn.sessionId || answerTurn?.revision !== turn.revision || answerTurn?.canAnswer !== turn.canAnswer;
@@ -373,7 +373,13 @@
 
   // ---------- torch ----------
   let torchStream = null, torchTimer = null, torchOn = false, torchGeneration = 0;
-  async function ensureTorch(requestPermission = false) {
+  let torchRequest = null;
+  function ensureTorch(requestPermission = false) {
+    if (torchRequest) return torchRequest;
+    torchRequest = openTorch(requestPermission).finally(() => { torchRequest = null; });
+    return torchRequest;
+  }
+  async function openTorch(requestPermission) {
     if (torchStream) return torchStream;
     try {
       if (!requestPermission) {
@@ -400,7 +406,7 @@
   async function torchFlashStart() {
     if (!torchAllowed || torchTimer) return;
     const generation = ++torchGeneration;
-    const s = await ensureTorch();
+    const s = await ensureTorch(true);
     if (generation !== torchGeneration || !torchAllowed) { s?.getTracks().forEach(t => t.stop()); if (torchStream === s) torchStream = null; return; }
     if (!s) { startScreenStrobe(); return; }
     const track = s.getVideoTracks()[0];
@@ -476,14 +482,15 @@
     myRank = turn.rank;
     if (isWinner) {
       setButton('green', 'CONGRATS!', 'WINNER · BUZZED ' + ORD(turn.rank).toUpperCase());
-      statusEl.textContent = 'Correct answer — you win Session #' + turn.sessionId + '!';
+      statusEl.textContent = (turn.answering === false ? 'You are the buzzer winner of Session #' : 'Correct answer — you win Session #') + turn.sessionId + '!';
       if (!wasWinner) { startWinnerSound(); torchFlashStart(); confetti(); }
     } else {
       if (wasWinner) {
         stopWinnerSound(); stopTorch(); $('confetti').replaceChildren();
       }
       setButton('done', ORD(turn.rank), 'BUZZER POSITION');
-      statusEl.textContent = turn.status === 'wrong' ? 'Answer marked wrong — answering passes to the next eligible rank.'
+      statusEl.textContent = turn.answering === false ? 'You buzzed ' + ORD(turn.rank) + (turn.winnerId != null ? ' — the host has selected another ranked winner.' : ' — waiting for a winner.')
+        : turn.status === 'wrong' ? 'Answer marked wrong — answering passes to the next eligible rank.'
         : turn.status === 'superseded' ? 'The host changed the winner. Your buzzer position remains ' + ORD(turn.rank) + '.'
         : turn.winnerId != null ? 'The host has selected the correct-answer winner.'
         : turn.canAnswer ? (turn.status === 'submitted' ? 'Answer submitted — waiting for review.' : ORD(turn.rank) + ' to buzz — your turn to answer.')
@@ -528,7 +535,7 @@
     $('spotOverlay').style.display = 'none';
     stopWinnerSound(); stopTorch();
     if (playerId === winnerPlayerId) {
-      $('spotOverlay').querySelector('.small').textContent = 'CORRECT ANSWER · BUZZED ' + ORD(rank).toUpperCase();
+      $('spotOverlay').querySelector('.small').textContent = 'SESSION WINNER · BUZZED ' + ORD(rank).toUpperCase();
       $('spotOverlay').style.display = 'flex';
       startWinnerSound();
       torchFlashStart();

@@ -133,7 +133,7 @@
     <div class="live"><span class="dot"></span><span id="liveTxt">connecting…</span></div>
   </header>
 
-  <div class="winnerBanner" id="winnerBanner"><span id="winnerTxt"></span> <button class="spotBtn" id="spotLiveBtn" style="margin-left:12px">✨ SPOT WINNER</button></div>
+  <div class="winnerBanner" id="winnerBanner"><span id="winnerTxt"></span><span id="nextWinnerControl"></span> <button class="spotBtn" id="spotLiveBtn" style="margin-left:12px">✨ SPOT WINNER</button></div>
 
   <div class="grid">
     <div>
@@ -162,6 +162,8 @@
       <div class="card" style="margin-top:18px">
         <h2>Post-buzz Responses</h2>
         <div id="featureControls">
+          <label><input type="checkbox" data-feature="answering"> Answering mode — correct answer wins</label><br>
+          <p style="font-size:12px;color:#94a3b8">OFF: first buzzer wins immediately. Use Next ranked winner if they are unavailable. Applies to the live session; history keeps its mode.</p>
           <label><input type="checkbox" data-feature="name"> Allow name entry</label><br>
           <label><input type="checkbox" data-feature="audio"> Allow audio answer</label><br>
           <label><input type="checkbox" data-feature="video"> Allow video answer</label><br>
@@ -315,10 +317,25 @@
     document.querySelectorAll('[data-feature]').forEach(el => { value[el.dataset.feature] = el.checked; });
     socket.emit('admin:responseFeatures', value);
   });
+  function nextWinnerHTML(session, sessionId, presses) {
+    if (session.answering !== false || session.winnerId == null) return '';
+    const winner = presses.find(p => p.playerId === session.winnerId);
+    const available = presses.some(p => p.rank === winner?.rank + 1);
+    return `<button class="copyBtn" data-next-winner="${sessionId}" data-winner="${session.winnerId}" ${available ? '' : 'disabled'}>Next ranked winner${available ? '' : ' — no next rank yet'}</button>`;
+  }
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-next-winner]');
+    if (!button) return;
+    button.disabled = true;
+    socket.timeout(10000).emit('admin:nextWinner', { sessionId:Number(button.dataset.nextWinner), winnerId:Number(button.dataset.winner) }, (error, result) => {
+      if (error || result?.error) { alert(result?.error || 'Winner change failed.'); render(); }
+    });
+  });
   const mediaCache = new Map(), pendingMedia = new Set();
   function responseHTML(p, sessionId) {
     const response = p.response || {};
     const session = state.sessionId === sessionId ? state : state.sessions.find(s => s.id === sessionId);
+    if (session?.answering === false) return `<div class="answerReview"><p>${p.playerId === session.winnerId ? 'Selected buzzer winner' : 'Buzzed ' + ORD(p.rank) + ' — answering mode is off'}</p></div>`;
     const active = !session?.resolved && p.rank === (session?.answerRank || 1);
     const review = action => `data-review="${action}" data-session="${sessionId}" data-player="${p.playerId}" data-revision="${p.revision || 0}"`;
     const editable = active || ['submitted', 'correct', 'wrong', 'superseded'].includes(p.answerStatus);
@@ -436,7 +453,7 @@
     tb.classList.toggle('off', !state.torchEnabled);
     $('sessId').textContent = state.sessionId ? '#' + state.sessionId : '—';
     $('sessStatus').textContent = state.sessionActive
-      ? (state.armed ? 'LIVE — presses accepted' : 'running — buzzer locked') + (state.resolved ? ' · Answer accepted' : ' · Answering turn: ' + ORD(state.answerRank || 1))
+      ? (state.armed ? 'LIVE — presses accepted' : 'running — buzzer locked') + (state.answering === false ? ' · Buzzer-only mode' : state.resolved ? ' · Answer accepted' : ' · Answering turn: ' + ORD(state.answerRank || 1))
       : 'no active session';
   }
 
@@ -449,8 +466,9 @@
     $('storageUsage').textContent = ((state.mediaBytes || 0) / 1024 / 1024).toFixed(1);
     const w = state.players.find(p => p.playerId === state.winnerId);
     const wb = $('winnerBanner');
-    if (w) { wb.style.display = 'block'; $('winnerTxt').textContent = `Winner: ${w.response?.name || 'Player #' + w.playerId} — correct answer (buzzed ${ORD(w.rank)})`; $('spotLiveBtn').className = 'spotBtn' + (spotSession === state.sessionId ? ' on' : ''); $('spotLiveBtn').textContent = spotSession === state.sessionId ? 'CLEAR SPOTLIGHT' : 'SPOT WINNER'; }
+    if (w) { wb.style.display = 'block'; $('winnerTxt').textContent = `Winner: ${w.response?.name || 'Player #' + w.playerId} — ${state.answering === false ? 'buzzer winner' : 'correct answer'} (buzzed ${ORD(w.rank)})`; $('spotLiveBtn').className = 'spotBtn' + (spotSession === state.sessionId ? ' on' : ''); $('spotLiveBtn').textContent = spotSession === state.sessionId ? 'CLEAR SPOTLIGHT' : 'SPOT WINNER'; }
     else wb.style.display = 'none';
+    $('nextWinnerControl').innerHTML = nextWinnerHTML(state, state.sessionId, state.players);
 
     const tiles = $('tiles');
     const rows = [];
@@ -480,7 +498,8 @@
       <div class="sessRow">
         <div class="head">
           <span>Session #${s.id}</span>
-          ${s.winnerId != null ? `<button class="spotBtn ${spotSession===s.id?'on':''}" onclick="window.__spot(${s.id})">${spotSession===s.id ? 'CLEAR SPOTLIGHT' : 'SPOT WINNER'}</button>` : '<span>No correct-answer winner yet</span>'}
+          ${s.winnerId != null ? `<button class="spotBtn ${spotSession===s.id?'on':''}" onclick="window.__spot(${s.id})">${spotSession===s.id ? 'CLEAR SPOTLIGHT' : 'SPOT WINNER'}</button>` : '<span>No winner yet</span>'}
+          ${nextWinnerHTML(s, s.id, s.presses)}
           <small>${fmtDate(s.startedAt)} ${fmtTime(s.startedAt)} → ${fmtTime(s.endedAt)} · ${s.presses.length} press${s.presses.length===1?'':'es'}</small>
         </div>
         ${s.presses.length ? `<table>
