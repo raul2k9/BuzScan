@@ -121,6 +121,7 @@
   </button>
   <div id="status">Connecting…</div>
   <div id="torchNote"></div>
+  <button id="enableTorch" type="button">Enable phone flashlight (camera permission)</button>
 </div>
 
 <div id="bottombar">—</div>
@@ -373,17 +374,34 @@
 
   // ---------- torch ----------
   let torchStream = null, torchTimer = null, torchOn = false, torchGeneration = 0;
+  let torchConsent = false;
+  $('enableTorch').onclick = async () => {
+    if (responseFeatures.name && !nameSaved) {
+      torchNote.textContent = 'Save your name before enabling the flashlight.';
+      return;
+    }
+    torchConsent = true;
+    if (isWinner && torchAllowed) await torchFlashStart();
+    else { await ensureTorch(); stopTorch(); }
+  };
   async function ensureTorch() {
     if (torchStream) return torchStream;
     try {
-      if ((responseFeatures.name && !nameSaved) || !responseFeatures.video) return null;
-      const permission = await navigator.permissions?.query({ name: 'camera' });
-      if (permission?.state !== 'granted') return null;
+      if (!torchConsent) {
+        const permission = await navigator.permissions?.query({ name: 'camera' });
+        if (permission?.state !== 'granted') return null;
+      }
       torchStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 } },
         audio: false,
       });
-      torchNote.textContent = 'Torch: supported ✓';
+      if (!torchStream.getVideoTracks()[0]?.getCapabilities?.().torch) {
+        torchStream.getTracks().forEach(t => t.stop());
+        torchStream = null;
+        torchNote.textContent = 'Hardware flashlight unsupported — using screen flash when you win.';
+        return null;
+      }
+      torchNote.textContent = 'Phone flashlight enabled';
       return torchStream;
     } catch(e) {
       torchNote.textContent = 'Torch unavailable — using screen flash instead';
@@ -397,7 +415,8 @@
     if (generation !== torchGeneration || !torchAllowed) { s?.getTracks().forEach(t => t.stop()); if (torchStream === s) torchStream = null; return; }
     if (!s) { startScreenStrobe(); return; }
     const track = s.getVideoTracks()[0];
-    try { await track.applyConstraints({ advanced: [{ torch: true }] }); } catch(e) {}
+    try { await track.applyConstraints({ advanced: [{ torch: true }] }); }
+    catch(e) { stopTorch(); startScreenStrobe(); torchNote.textContent = 'Flashlight unavailable — using screen flash'; return; }
     if (generation !== torchGeneration) { s.getTracks().forEach(t => t.stop()); return; }
     torchOn = true;
     torchTimer = setInterval(async () => {
@@ -499,7 +518,7 @@
   });
 
   socket.on('settings:update', s => { settings = s; });
-  socket.on('torch:update', ({ enabled }) => { torchAllowed = enabled; if (!enabled) stopTorch(); });
+  socket.on('torch:update', ({ enabled }) => { torchAllowed = enabled; if (!enabled) stopTorch(); else if (isWinner) torchFlashStart(); });
   socket.on('arm:update', ({ armed: a }) => { armed = a; setLive(); });
   socket.on('session:start', () => { sessionActive = true; resetForNewSession(); setLive(); });
   socket.on('session:end', () => { sessionActive = false; setLive(); });
