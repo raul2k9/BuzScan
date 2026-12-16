@@ -121,7 +121,6 @@
   </button>
   <div id="status">Connecting…</div>
   <div id="torchNote"></div>
-  <button id="enableTorch" type="button">Enable phone flashlight (camera permission)</button>
 </div>
 
 <div id="bottombar">—</div>
@@ -374,20 +373,10 @@
 
   // ---------- torch ----------
   let torchStream = null, torchTimer = null, torchOn = false, torchGeneration = 0;
-  let torchConsent = false;
-  $('enableTorch').onclick = async () => {
-    if (responseFeatures.name && !nameSaved) {
-      torchNote.textContent = 'Save your name before enabling the flashlight.';
-      return;
-    }
-    torchConsent = true;
-    if (isWinner && torchAllowed) await torchFlashStart();
-    else { await ensureTorch(); stopTorch(); }
-  };
-  async function ensureTorch() {
+  async function ensureTorch(requestPermission = false) {
     if (torchStream) return torchStream;
     try {
-      if (!torchConsent) {
+      if (!requestPermission) {
         const permission = await navigator.permissions?.query({ name: 'camera' });
         if (permission?.state !== 'granted') return null;
       }
@@ -466,6 +455,15 @@
 
   function handleRanked({ rank }) {
     myRank = rank;
+    if (rank === 1 && torchAllowed) {
+      const sessionId = responseSession;
+      ensureTorch(true).then(stream => {
+        if (sessionId !== responseSession || myRank !== 1 || !torchAllowed) {
+          stream?.getTracks().forEach(track => track.stop());
+          if (torchStream === stream) torchStream = null;
+        } else if (isWinner && torchAllowed) torchFlashStart();
+      });
+    }
     isWinner = false;
     setButton('done', ORD(rank), 'BUZZER POSITION');
     statusEl.textContent = rank === 1 ? '1st to buzz — your turn to answer. A correct answer wins.' : ORD(rank) + ' to buzz — wait for your answering turn.';
